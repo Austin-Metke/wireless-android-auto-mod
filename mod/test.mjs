@@ -615,6 +615,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     // Static CPU sources for the hold-bracket snapshots: unchanging, so the
     // hold deltas are 0 and the guards are what get exercised. aap_service
     // is pid 3396 (utime 50, stime 30).
+    if (usbWifi?.resident) { fs.mkdirSync(path.join(root, 'jci/scripts'), { recursive: true }); fs.writeFileSync(path.join(root, 'jci/scripts/stage_gap2.sh'), '#!/bin/sh\n\n', { mode: 0o755 }); }
     if (usbWifi?.settings) {
       // settings.txt turns on FPS-30 and may lift the touch lockout.
       fs.mkdirSync(path.join(root, 'etc'), { recursive: true });

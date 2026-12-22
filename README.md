@@ -37,20 +37,23 @@ use in the United States.
 |---|---|---|
 | `wifi_band` | `5` or `2.4` | `5` |
 | `touch` | `off`, `parked`, `driving` | `off` |
-| `ethernet_ssh` | `off`, `on` (troubleshooting) | `off` |
+| `ethernet_ssh` | `off`, `on` (troubleshooting, **RUN ONCE** only) | `off` |
 | `crash_log` | `off`, `on` (see [Problems](#problems)) | `off` |
 
 4. Park, start the car and wait two minutes. Keep the car on until the install is done.
-5. Insert the stick and choose **INSTALL**.
+5. Insert the stick and choose **INSTALL**. (**RUN ONCE** starts the mod for one
+   drive without installing anything.)
 6. When the screen says it is installed, swap the stick for the dongle and restart
    the car.
 
 ## Use
 
 Start the car with the dongle plugged in and the phone's Bluetooth and Wi-Fi on.
-Android Auto appears two to three minutes later.
+Android Auto appears two to three minutes later. Bluetooth may drop for a moment while
+the mod starts.
 
 - **To skip it for a drive:** unplug the dongle before you start the car.
+- **To stop it during a drive:** unplug the dongle. Plug it back in to start again.
 - **To change settings:** edit `settings.txt` on the stick and choose **INSTALL** again.
 
 ## Uninstall
@@ -69,9 +72,9 @@ selling the car. A factory reset may not remove the mod.
 - The mod changes a system file that runs at startup. As with any such change, a fault
   could stop the head unit from starting normally.
 - It starts only if the firmware, its own files and the dongle all check out. After
-  two failed starts in a row it turns itself off.
+  repeated failed starts it turns itself off.
 - `touch = driving` lifts Mazda's touch lockout for **the whole screen**, menus
-  included, while a session runs. It is off by default. Local law may restrict
+  included, while Android Auto is connected. It is off by default. Local law may restrict
   using a touchscreen while driving. That is your responsibility.
 - Wired Android Auto and USB media are unavailable while the dongle uses the port.
 - If anything looks wrong, park, unplug the dongle and restart the car. Without the
@@ -90,7 +93,7 @@ selling the car. A factory reset may not remove the mod.
 | The connection is unstable | Set `wifi_band = 2.4`. |
 | The session ended after the dongle came loose | Push the dongle in firmly and restart the car. |
 | Music stays silent after a Gemini question | Restart the car. |
-| The head unit restarts during a session | Set `crash_log = on`. If it happens again, choose **SAVE LOGS** and attach the log to an issue. |
+| The head unit restarts during a session | Set `crash_log = on`. If it happens again, choose **SAVE LOGS** and attach the newest file in `logs` to an issue. |
 
 To copy the logs to the stick, insert it and choose **SAVE LOGS**. Read them before you
 share them.

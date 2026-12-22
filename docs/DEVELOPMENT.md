@@ -3,6 +3,7 @@
 | Folder | Contents |
 |---|---|
 | `mod/` | `stick.sh` (the script the car runs), `shim.c` and `touch.h` (wrapper library), `responder.c` (Bluetooth handshake), helpers, packager and tests |
+| `mod/resident.sh`, `boot.sh`, `stage_gap2.hooked.sh` | Permanent install: installer and uninstaller, supervisor at boot, startup hook |
 | `launcher/` | Unmodified TouchTune launcher files, checked by hash |
 | `driver/` | Dongle driver build |
 

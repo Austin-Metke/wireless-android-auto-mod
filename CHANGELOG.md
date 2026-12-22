@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.3.0
+- Permanent install: **INSTALL** once from the stick, then only the dongle is
+  needed. **UNINSTALL** puts the original startup file back.
+- Runs unattended: waits for the phone without a time limit, and starts again when
+  the dongle is plugged back in.
+- Turns itself off after repeated failed starts. Short trips are not counted as
+  crashes.
+- **SAVE LOGS** copies the logs from the car to the stick. **RUN ONCE** starts the
+  mod without installing it.
+- With `touch = driving`, Mazda's touch lockout is only lifted while Android Auto is
+  connected.
+
 ## 1.2.0
 - Only the mod's own files are copied into the car's memory.
 - Ethernet SSH accepts only the key on your own stick. Older test builds replaced
