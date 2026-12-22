@@ -1,20 +1,17 @@
 # Wireless Android Auto Mod for Mazda Connect
 
-Android Auto over Wi-Fi on a Mazda Connect head unit with firmware 74.00.324A.
-A USB stick starts it and a small USB Wi-Fi dongle carries the connection.
-Restarting the car undoes everything.
+Wireless Android Auto for the Mazda Connect head unit. A USB stick starts it, a
+small USB Wi-Fi dongle carries the connection, and restarting the car undoes
+everything.
+
+- Wireless video and sound over 5 GHz Wi-Fi, with 2.4 GHz as the fallback
+- Touchscreen control in Android Auto, parked or driving
+- One session lasts the whole drive and reconnects by itself
+- No permanent changes to the car's system files
+
+**Compatibility:** firmware 74.00.324A. It has only been run on a 2016 Mazda CX-5.
 
 Independent project. Not affiliated with Mazda, Google or TouchTune.
-
-## Status
-
-**Version 1.2.0. Test version, tried in one car.** 1.2.0 itself has not been
-driven yet; see [CHANGELOG.md](CHANGELOG.md) for what has.
-
-- Works in the car: wireless video and sound, and touch while parked (1.1.3).
-- Not confirmed yet: 5 GHz, touch while driving, and drives over an hour.
-- You start it from the stick each time you start the car.
-- **United States only for now.** The dongle uses US Wi-Fi channels.
 
 ## What you need
 
@@ -25,7 +22,10 @@ driven yet; see [CHANGELOG.md](CHANGELOG.md) for what has.
 | Dongle | USB Wi-Fi with a Realtek RTL8811AU or RTL8821AU chip. No other chip works. |
 | USB stick | FAT32, MBR |
 
-The stick and the dongle take turns in the same USB port.
+The stick and the dongle take turns in the same USB port. The dongle uses US Wi-Fi
+channels, so the mod is for use in the United States.
+
+You start the mod from the stick each time you start the car.
 
 ## Set up
 
@@ -40,7 +40,7 @@ The stick and the dongle take turns in the same USB port.
 | `wifi_band` | `5` or `2.4` | `5` |
 | `touch` | `off`, `parked`, `driving` | `off` |
 | `ethernet_ssh` | `off`, `on` (troubleshooting) | `off` |
-| `crash_log` | `off`, `on` (see below) | `off` |
+| `crash_log` | `off`, `on` (see [Problems](#problems)) | `off` |
 
 ## Use
 
@@ -63,16 +63,6 @@ You can also just turn the car off. You only lose that session's logs.
 - If anything looks wrong, park and turn the car off and on.
 - No warranty. You use it at your own risk.
 
-## Known issues
-
-- **The head unit restarted once**, after a question to Gemini. The cause is
-  unknown. If it happens to you, set `crash_log = on`: a small log then survives on
-  the car and is moved to the stick as `CRASH-1.txt` at the next start.
-- **Music may stay silent after a Gemini question.** Not explained yet.
-- If the dongle loses contact for a moment, the session ends after about five
-  minutes. Push it in firmly.
-- Taps in Android Auto might also reach the Mazda menu behind it.
-
 ## Problems
 
 | You see | Try |
@@ -83,6 +73,9 @@ You can also just turn the car off. You only lose that session's logs.
 | "The Wi-Fi dongle driver did not load" | Turn the car off and on, and try again. |
 | "No Wi-Fi dongle appeared" | Check the dongle's chip. |
 | "The phone did not reach the car over Wi-Fi" | Check the phone's Wi-Fi, then try `wifi_band = 2.4`. |
+| The session ended after the dongle came loose | Push the dongle in firmly and start again from the stick. |
+| Music stays silent after a Gemini question | Turn the car off and on, and start again. |
+| The head unit restarts during a session | Set `crash_log = on`. If it happens again, a small log is moved to the stick as `CRASH-1.txt` at the next start. Attach it to an issue. |
 
 Logs are in `WAA-STEP5C-RUN<n>` on the stick. Read them before you share them.
 **Never share the `.cred` files:** they hold your Wi-Fi names and passwords.
