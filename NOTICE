@@ -1,0 +1,34 @@
+Wireless Android Auto Mod for Mazda Connect
+Licensed under the GNU General Public License, version 3 or (at your option)
+any later version (LICENSE), except where a file or the list below says
+otherwise. Not affiliated with or endorsed by Mazda, Johnson Controls,
+Visteon or Google.
+
+Third-party work used or shipped by this repository
+---------------------------------------------------
+* TouchTune launcher (launcher/)
+  Copyright (C) 2026 Miatafy. GPL-3.0-or-later.
+  https://github.com/Miatafy/TouchTune - see launcher/NOTICE.
+* Bluetooth-to-Wi-Fi handshake protocol (mod/responder.c)
+  Derived from nisargjhaveri/WirelessAndroidAutoDongle. GPL-3.0-or-later.
+  https://github.com/nisargjhaveri/WirelessAndroidAutoDongle
+* 8821au.ko (binary in the download, not in this repository)
+  Realtek RTL8811AU/RTL8821AU driver. GPL-2.0. It is a separate kernel
+  module and is not covered by this repository's GPL-3.0 licence.
+  Source: https://github.com/morrownr/8821au-20210708
+  commit 1a819991f5b75e64dfcf922b96a6681f367cbba0, changed at build time by
+  driver/build-8821au.sh. Built against:
+    https://github.com/nxp-imx/linux-imx.git
+      9f14414b0250131300c2a9a59d349632a099dce8 (with local build changes)
+    https://github.com/TI-OpenLink/wl12xx.git
+      1aa2c8e8d8e08e3fe1dc209b53b3e43b783b0d70
+    https://github.com/TI-OpenLink/compat.git
+      984ab77279488f3fea4436da76c0f81a618cef1b
+    https://github.com/TI-OpenLink/compat-wireless.git
+      bcc169e624f54e643e182bc6c15b6380b2f8408a
+
+Not included
+------------
+No Mazda firmware image, stock library or decryption material is part of this
+repository. The build reads symbol names from the user's own extracted 324A
+root filesystem and does not store them here.

@@ -1,0 +1,10 @@
+# Per-car secrets, builds and Mazda files never belong here
+*.cred
+WAA-SSH.pub
+*.ko
+*.zip
+out/
+decrypted/
+WAA-STEP5C-RUN*/
+CRASH-*.txt
+driver/build/

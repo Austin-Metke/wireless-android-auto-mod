@@ -1,0 +1,19 @@
+# Wireless Android Auto Mod settings
+# Change the word after "=", save, and start the mod again.
+# Lines starting with # are notes.
+
+# Wi-Fi band of the USB dongle: 5 or 2.4
+wifi_band = 5
+
+# Touch inside Android Auto: off, parked or driving
+# "driving" also keeps the car's own menus touchable while moving.
+touch = off
+
+# SSH over a USB Ethernet adapter, for troubleshooting: off or on
+# (needs your public key in WAA-SSH.pub)
+ethernet_ssh = off
+
+# Keep a small log on the car that survives a reboot, to find out why one
+# happened: off or on. It is deleted when a session ends normally, and moved
+# to the stick (CRASH-1.txt) at the next start after a reboot.
+crash_log = off
