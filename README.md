@@ -1,13 +1,13 @@
 # Wireless Android Auto Mod for Mazda Connect
 
-Wireless Android Auto for the Mazda Connect head unit. A USB stick starts it, a
-small USB Wi-Fi dongle carries the connection, and restarting the car undoes
-everything.
+Wireless Android Auto for the Mazda Connect head unit. Install it once from a USB
+stick, leave a small USB Wi-Fi dongle plugged in, and Android Auto connects by
+itself every time you start the car. You can uninstall it at any time.
 
+- Installs once. No USB stick needed afterwards.
 - Wireless video and sound over 5 GHz Wi-Fi, with 2.4 GHz as the fallback
 - Touchscreen control in Android Auto, parked or driving
-- One session lasts the whole drive and reconnects by itself
-- No permanent changes to the car's system files
+- Uninstalling puts the original system file back exactly as it was
 
 **Compatibility:** firmware 74.00.324A. It has only been run on a 2016 Mazda CX-5.
 
@@ -20,14 +20,12 @@ Independent project. Not affiliated with Mazda, Google or TouchTune.
 | Car | Mazda Connect, firmware 74.00.324A (**Settings > System > About**). The mod stops on other versions, or if the system files it uses are not stock. |
 | Phone | Android with Android Auto, already paired with the car |
 | Dongle | USB Wi-Fi with a Realtek RTL8811AU or RTL8821AU chip. No other chip works. |
-| USB stick | FAT32, MBR |
+| USB stick | FAT32, MBR. Only for installing, changing settings and uninstalling. |
 
-The stick and the dongle take turns in the same USB port. The dongle uses US Wi-Fi
-channels, so the mod is for use in the United States.
+The dongle stays in the car's USB port. It uses US Wi-Fi channels, so the mod is for
+use in the United States.
 
-You start the mod from the stick each time you start the car.
-
-## Set up
+## Install
 
 1. Extract the ZIP straight onto the stick, not into a folder. Include the oddly
    named `.up` file: it starts the mod. Never type its name into a terminal.
@@ -42,25 +40,42 @@ You start the mod from the stick each time you start the car.
 | `ethernet_ssh` | `off`, `on` (troubleshooting) | `off` |
 | `crash_log` | `off`, `on` (see [Problems](#problems)) | `off` |
 
+4. Park, start the car and wait two minutes. Keep the car on until the install is done.
+5. Insert the stick and choose **INSTALL**.
+6. When the screen says it is installed, swap the stick for the dongle and restart
+   the car.
+
 ## Use
 
-1. Park, start the car and wait two minutes. Turn on the phone's Bluetooth and
-   Wi-Fi, and unplug USB phones.
-2. Insert the stick and choose **RUN**.
-3. When asked, swap the stick for the dongle. Android Auto then connects by itself.
-4. **To stop:** park, unplug the dongle, wait for the message, then plug the stick
-   back in. Turn the car off once the screen says the results are saved.
+Start the car with the dongle plugged in and the phone's Bluetooth and Wi-Fi on.
+Android Auto appears two to three minutes later.
 
-You can also just turn the car off. You only lose that session's logs.
+- **To skip it for a drive:** unplug the dongle before you start the car.
+- **To change settings:** edit `settings.txt` on the stick and choose **INSTALL** again.
+
+## Uninstall
+
+1. Park, start the car, wait two minutes and unplug the dongle.
+2. Insert the stick and choose **UNINSTALL**.
+3. When the screen says it is removed, restart the car.
+
+This restores the original startup file, checks it, and deletes the mod and its Wi-Fi
+password from the car. Uninstall before a Mazda software update, a dealer visit or
+selling the car. A factory reset may not remove the mod.
 
 ## Safety
 
-- Set it up while parked.
+- Install and uninstall while parked. Do not turn the car off during either.
+- The mod changes a system file that runs at startup. As with any such change, a fault
+  could stop the head unit from starting normally.
+- It starts only if the firmware, its own files and the dongle all check out. After
+  two failed starts in a row it turns itself off.
 - `touch = driving` lifts Mazda's touch lockout for **the whole screen**, menus
   included, while a session runs. It is off by default. Local law may restrict
   using a touchscreen while driving. That is your responsibility.
-- Wired Android Auto is unavailable during a session.
-- If anything looks wrong, park and turn the car off and on.
+- Wired Android Auto and USB media are unavailable while the dongle uses the port.
+- If anything looks wrong, park, unplug the dongle and restart the car. Without the
+  dongle the mod does nothing.
 - No warranty. You use it at your own risk.
 
 ## Problems
@@ -70,14 +85,15 @@ You can also just turn the car off. You only lose that session's logs.
 | No dialog | Files must be at the top of the stick, `.up` file included. Remove other USB storage. |
 | "Requires firmware..." | Your version is not supported. |
 | "settings.txt line N not understood" | Fix that line. The default was used. |
-| "The Wi-Fi dongle driver did not load" | Turn the car off and on, and try again. |
-| "No Wi-Fi dongle appeared" | Check the dongle's chip. |
-| "The phone did not reach the car over Wi-Fi" | Check the phone's Wi-Fi, then try `wifi_band = 2.4`. |
-| The session ended after the dongle came loose | Push the dongle in firmly and start again from the stick. |
-| Music stays silent after a Gemini question | Turn the car off and on, and start again. |
-| The head unit restarts during a session | Set `crash_log = on`. If it happens again, a small log is moved to the stick as `CRASH-1.txt` at the next start. Attach it to an issue. |
+| Android Auto does not appear | Wait three minutes. Check that the dongle is pushed in and has a supported chip, and that the phone's Bluetooth and Wi-Fi are on. |
+| It still does not appear | The mod may have turned itself off. Choose **INSTALL** again. |
+| The connection is unstable | Set `wifi_band = 2.4`. |
+| The session ended after the dongle came loose | Push the dongle in firmly and restart the car. |
+| Music stays silent after a Gemini question | Restart the car. |
+| The head unit restarts during a session | Set `crash_log = on`. If it happens again, choose **SAVE LOGS** and attach the log to an issue. |
 
-Logs are in `WAA-STEP5C-RUN<n>` on the stick. Read them before you share them.
+To copy the logs to the stick, insert it and choose **SAVE LOGS**. Read them before you
+share them.
 **Never share the `.cred` files:** they hold your Wi-Fi names and passwords.
 
 ## How it works
@@ -85,8 +101,10 @@ Logs are in `WAA-STEP5C-RUN<n>` on the stick. Read them before you share them.
 Mazda's own Android Auto service already supports Wi-Fi sessions. The mod loads a
 driver for the dongle, starts a private WPA2 network on it, tells the phone about
 that network over Bluetooth, and starts a session through a small wrapper library.
-All of it lives in memory. The only thing it can store on the car is the optional
-crash log.
+
+The installer copies the mod to the car's data partition and adds a short starter to
+`/jci/scripts/stage_gap2.sh`, a startup script that is empty from the factory. No other
+system file is changed. The driver, network and wrapper run from memory.
 
 To build it, see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
