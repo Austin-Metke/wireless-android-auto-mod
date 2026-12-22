@@ -1,0 +1,138 @@
+// The permanent install against a fake car tree, in the car's busybox ash.
+// The session script is a stand-in here; test.mjs runs the real one.
+// Usage: node test-resident.mjs ROOTFS PACKAGE_USB_DIR
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
+const [rootfs, payload] = process.argv.slice(2).map(p => path.resolve(p));
+const base = fs.mkdtempSync(path.join(os.tmpdir(), 'waa-res-'));
+const bb = path.join(rootfs, 'bin/busybox'), STOCK = '#!/bin/sh\n\n', ID = '0bda:0811';
+const sha = f => createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+const pause = ms => new Promise(r => setTimeout(r, ms));
+const until = async (f, what, s = 25) => { for (let i = 0; i < s * 10; i++) { if (f()) return; await pause(100); } assert.fail(`timed out: ${what}`); };
+// $M decides how the stand-in session behaves; it reports like the real one.
+const SESSION = `R=$WAA_ROOT; D=$R/tmp/mnt/data_persist/waa; O=$PWD/WAA-STEP5C-RUN1; mkdir $R/tmp/waa-step5c.lock $O
+echo "$WAA_RESIDENT$WAA_USBWIFI_STAGED" >> $R/started; echo 1000 > $D/attempt
+[ "$M" = crash ] && { sleep 60; exit; }
+echo '1 bds-ready' > $O/marks.txt; echo x > $O/big.txt
+if [ "$M" = fail ]; then echo result=hostapd-bss > $O/report.txt; else
+while [ -d $R/sys/bus/usb/devices/1-1 ]; do sleep 1; done; printf 'result=complete\\ndone_ack=dongle-out\\n' > $O/report.txt; fi
+echo recovery=restored >> $O/report.txt; rmdir $R/tmp/waa-step5c.lock
+`;
+let n = 0;
+function car({ patch = 'A', ver = 'NA_74.00.324', id = ID, hook = STOCK } = {}) {
+  const r = path.join(base, `car${n++}`), D = path.join(r, 'tmp/mnt/data_persist/waa'), kids = [];
+  const w = (f, s) => { fs.mkdirSync(path.dirname(path.join(r, f)), { recursive: true }); fs.writeFileSync(path.join(r, f), s); };
+  const stick = path.join(r, 'stick');
+  fs.cpSync(payload, stick, { recursive: true });
+  for (const f of ['WAA-CHANNEL-11', 'WAA-SSH.pub', 'WAA-HOTSPOT.cred', 'movie.mp4']) fs.writeFileSync(path.join(stick, f), 'x');
+  fs.writeFileSync(path.join(stick, 'WAA-STEP3.cred'), 'ssid=AA-test00\npsk=not-a-real-key-000\n');
+  w('jci/version.ini', `JCI_SW_VER="${ver}"\r\nJCI_SW_VER_PATCH="${patch}"\r\n`);
+  w('jci/scripts/stage_gap2.sh', hook); fs.chmodSync(path.join(r, 'jci/scripts/stage_gap2.sh'), 0o755);
+  w('proc/uptime', '130.0 1.0\n'); w('sys/class/gpio/Watchdog Disable/value', '0\n'); w('sys/class/rtc/rtc0/since_epoch', '5000\n');
+  fs.mkdirSync(path.dirname(D), { recursive: true });
+  const env = { ...process.env, WAA_ROOT: r, WAA_TICK: '1', WAA_GOOD_SECS: '0', WAA_NOTICE_SECS: '1' };
+  const sh = (args, more = {}) => new Promise(done => {
+    const k = spawn('/usr/bin/qemu-arm-static', ['-L', rootfs, bb, 'sh', ...args], { env: { ...env, ...more }, detached: true });
+    kids.push(k); let out = ''; k.stdout.on('data', d => { out += d; }); k.stderr.on('data', () => {});
+    k.on('close', code => done({ code, out: out.trim().split('\n').at(-1) }));
+  });
+  const c = { r, D, stick, w, sh,
+    plug: (i = id) => { const [v, p] = i.split(':'); w('sys/bus/usb/devices/1-1/idVendor', `${v}\n`); w('sys/bus/usb/devices/1-1/idProduct', `${p}\n`); },
+    unplug: () => fs.rmSync(path.join(r, 'sys/bus/usb/devices/1-1'), { recursive: true, force: true }),
+    hook: () => fs.readFileSync(path.join(r, 'jci/scripts/stage_gap2.sh'), 'utf8'),
+    wd: () => fs.readFileSync(path.join(r, 'sys/class/gpio/Watchdog Disable/value'), 'utf8').trim(),
+    log: () => { try { return fs.readFileSync(`${D}/boot.log`, 'utf8'); } catch { return ''; } },
+    has: f => fs.existsSync(path.join(D, f)), starts: () => { try { return fs.readFileSync(path.join(r, 'started'), 'utf8').split('\n').length - 1; } catch { return 0; } },
+    res: (...a) => sh([path.join(stick, 'resident.sh'), ...a]),
+    install: more => sh([path.join(stick, 'resident.sh'), 'install', stick], more),
+    // Swap the session for the stand-in and re-hash, as a package would.
+    fake: () => {
+      fs.writeFileSync(`${D}/payload/install-patches.sh`, SESSION);
+      const sums = fs.readFileSync(`${D}/payload/PAYLOAD.SHA256`, 'utf8').replace(/^\w+(?=  install-patches\.sh$)/m, sha(`${D}/payload/install-patches.sh`));
+      fs.writeFileSync(`${D}/payload/PAYLOAD.SHA256`, sums);
+    },
+    kill: () => { for (const k of kids) try { process.kill(-k.pid, 'SIGKILL'); } catch {} },
+    // A new boot: everything running and /tmp (but not its mounts) is gone.
+    boot: (M = '', rtc) => { c.kill(); for (const f of ['waa-boot.lock', 'waa-usb', 'waa-step5c.lock']) fs.rmSync(path.join(r, 'tmp', f), { recursive: true, force: true }); if (rtc !== undefined) w('sys/class/rtc/rtc0/since_epoch', `${rtc}\n`); return sh([`${D}/payload/boot.sh`], { M }); }
+  };
+  return c;
+}
+const ready = async o => { const c = car(o); assert.equal((await c.install()).out, 'installed'); c.fake(); return c; };
+const T = {
+  async 'install copies only the mod; uninstall restores the exact file'(k) {
+    const c = k(car()); let x = await c.install(); assert.equal(x.out, 'installed');
+    assert.equal(c.hook(), fs.readFileSync(path.join(payload, 'stage_gap2.hooked.sh'), 'utf8')); assert.equal(c.wd(), '0');
+    assert.equal(fs.statSync(path.join(c.r, 'jci/scripts/stage_gap2.sh')).mode & 0o777, 0o755);
+    assert.equal(fs.statSync(c.D).mode & 0o077, 0, 'the password folder is private');
+    for (const f of ['WAA-CHANNEL-11', 'WAA-SSH.pub', 'WAA-HOTSPOT.cred', 'movie.mp4', 'README.txt']) assert.ok(!c.has(`payload/${f}`), f);
+    for (const f of ['settings.txt', 'WAA-STEP3.cred', '8821au.ko', 'boot.sh']) assert.ok(c.has(`payload/${f}`), f);
+    fs.writeFileSync(`${c.D}/boot.log`, 'old\n'); fs.writeFileSync(`${c.D}/disabled`, ''); fs.writeFileSync(path.join(c.stick, 'settings.txt'), 'touch = parked\n');
+    assert.equal((await c.install()).out, 'installed'); assert.equal(c.log(), 'old\n'); assert.ok(!c.has('disabled'), 'INSTALL turns it on again');
+    assert.equal(fs.readFileSync(`${c.D}/payload/settings.txt`, 'utf8'), 'touch = parked\n');
+    x = await c.res('logs', c.stick); assert.equal(x.out, 'WAA-LOGS-1'); assert.ok(fs.existsSync(path.join(c.stick, 'WAA-LOGS-1/boot.log')));
+    assert.ok(!fs.existsSync(path.join(c.stick, 'WAA-LOGS-1/payload')), 'no password in the logs');
+    assert.equal((await c.res('uninstall')).out, 'uninstalled'); assert.equal(c.hook(), STOCK); assert.ok(!fs.existsSync(c.D)); assert.equal(c.wd(), '0');
+    assert.deepEqual(fs.readdirSync(path.join(c.r, 'jci/scripts')), ['stage_gap2.sh']); assert.equal((await c.res('uninstall')).out, 'uninstalled');
+  },
+  async 'wrong firmware, unknown boot script or a damaged file: nothing changes'(k) {
+    for (const o of [{ patch: 'B' }, { ver: 'NA_74.00.230' }, { hook: '#!/bin/sh\necho other mod\n' }, {}]) {
+      const c = k(car(o)), h = c.hook(); if (!Object.keys(o).length) fs.appendFileSync(path.join(c.stick, '8821au.ko'), 'x');
+      const x = await c.install(); assert.notEqual(x.out, 'installed'); assert.equal(c.hook(), h); assert.ok(!fs.existsSync(c.D)); assert.ok(!fs.existsSync(`${c.D}.new`));
+      if (o.hook) { assert.notEqual((await c.res('uninstall')).out, 'uninstalled'); assert.equal(c.hook(), h); }
+    }
+  },
+  async 'power cut before the rename leaves a stock boot'(k) {
+    const c = k(car()); assert.equal((await c.install({ WAA_FAULT: 'before-rename' })).code, 9); assert.equal(c.hook(), STOCK); assert.equal(c.wd(), '0');
+    assert.equal((await c.install()).out, 'installed'); assert.deepEqual(fs.readdirSync(path.join(c.r, 'jci/scripts')), ['stage_gap2.sh']);
+  },
+  async 'waits for the dongle, runs, and runs again after it was unplugged'(k) {
+    const c = k(await ready()); c.boot(); await until(() => c.log().includes('waiting'), 'waiting'); assert.equal(c.starts(), 0);
+    c.plug(); await until(() => c.log().includes('running'), 'running'); assert.ok(!c.has('attempt'), 'a good start clears the mark');
+    c.unplug(); await until(() => /ended: complete dongle-out restored/.test(c.log()), 'ended'); assert.ok(c.has('runs/1/report.txt'));
+    await until(() => !fs.existsSync(path.join(c.r, 'tmp/waa-usb')), 'RAM copy gone');
+    c.plug(); await until(() => c.starts() === 2, 'second start'); assert.equal(fs.readFileSync(path.join(c.r, 'started'), 'utf8'), '11\n11\n');
+  },
+  async 'a failed start is tried once per drive and is not a crash'(k) {
+    const c = k(await ready()); c.plug(); await c.boot('fail'); assert.match(c.log(), /stop: failed\n$/); assert.equal(c.starts(), 1); assert.ok(!c.has('attempt')); assert.ok(!c.has('crashes'));
+  },
+  async 'two crashes in a row turn it off'(k) {
+    const c = k(await ready()); c.plug(); c.boot('crash', 5000); await until(() => c.has('attempt') && /^5000/.test(fs.readFileSync(`${c.D}/attempt`)), 'refresh');
+    c.boot('crash', 5170); await until(() => c.starts() === 2 && c.has('attempt') && /^5170/.test(fs.readFileSync(`${c.D}/attempt`)), 'second start'); assert.match(c.log(), /crashes 1/);
+    await c.boot('crash', 5340); assert.match(c.log(), /crashes 2[\s\S]*stop: turned off\n$/); assert.equal(c.starts(), 2);
+    await c.boot('', 9999); assert.match(c.log(), /stop: disabled\n$/); assert.equal(c.starts(), 2);
+  },
+  async 'short trips are not crashes; a good start clears the count'(k) {
+    const c = k(await ready()); c.plug();
+    for (let i = 1; i <= 5; i++) { fs.writeFileSync(`${c.D}/attempt`, i === 3 ? '0\n' : '1000\n'); c.boot('crash', i === 4 ? 200 : 5000 + i); await until(() => c.starts() === i, `start ${i}`); assert.ok(c.log().includes(`crashes 0, early ends ${i}`), c.log()); }
+    fs.writeFileSync(`${c.D}/attempt`, '1000\n'); fs.writeFileSync(`${c.D}/early`, '1\n'); c.boot('', 9000);
+    await until(() => c.log().includes('running'), 'running'); assert.ok(!c.has('early'));
+    fs.writeFileSync(`${c.D}/attempt`, '1000\n'); fs.writeFileSync(`${c.D}/early`, '5\n'); await c.boot('', 9000); assert.ok(c.has('disabled'));
+  },
+  async 'other USB device, changed file, other firmware or a stick run: no start'(k) {
+    let c = k(await ready()); c.plug('0951:1666'); c.boot(); await pause(3000); assert.equal(c.starts(), 0);
+    for (const [f, re] of [[c => fs.appendFileSync(`${c.D}/payload/8821au.ko`, 'x'), /stop: payload/], [c => c.w('jci/version.ini', 'JCI_SW_VER="NA_75.00.001"\nJCI_SW_VER_PATCH="A"\n'), /stop: firmware/]]) {
+      c = k(await ready()); c.plug(); f(c); await c.boot(); assert.equal(c.starts(), 0); assert.match(c.log(), re); assert.ok(!c.has('attempt'));
+    }
+    c = k(await ready()); const p = c.boot(); await until(() => c.log().includes('waiting'), 'waiting'); c.w('tmp/waa-usb/RUN-BASE', '3\n'); c.plug(); await p; assert.match(c.log(), /stop: busy/); assert.ok(fs.existsSync(path.join(c.r, 'tmp/waa-usb/RUN-BASE')));
+  },
+  async 'uninstall or a new install ends the waiting supervisor'(k) {
+    for (const a of [['uninstall'], ['install']]) { const c = k(await ready()), p = c.boot(); await until(() => c.log().includes('waiting'), 'waiting'); await c.res(...a, c.stick); await p; c.plug(); assert.equal(c.starts(), 0); if (a[0] === 'uninstall') assert.ok(!fs.existsSync(c.D)); }
+  },
+  async 'a left-over session log is kept, newest first'(k) {
+    const c = k(await ready()); for (const t of ['one', 'two']) { c.w('tmp/mnt/data_persist/waa-crash/last.txt', t); c.boot(); await until(() => c.has('logs/session-1.txt') && fs.readFileSync(`${c.D}/logs/session-1.txt`, 'utf8') === t, t); } assert.equal(fs.readFileSync(`${c.D}/logs/session-2.txt`, 'utf8'), 'one');
+  },
+  async 'the boot hook returns at once'(k) {
+    const c = k(car()), t = Date.now(); assert.equal((await c.sh([path.join(payload, 'stage_gap2.hooked.sh')])).code, 0); assert.ok(Date.now() - t < 2500);
+  }
+};
+let bad = 0;
+await Promise.all(Object.entries(T).map(async ([name, f]) => {
+  const cars = []; try { await f(c => { cars.push(c); return c; }); console.log(`ok - ${name}`); } catch (e) { bad++; console.log(`FAIL - ${name}: ${String(e.stack).slice(0, 700)}\n${cars.at(-1)?.log()}`); }
+  for (const c of cars) c.kill();
+}));
+await pause(300); fs.rmSync(base, { recursive: true, force: true });
+process.exit(bad ? 1 : 0);

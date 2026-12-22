@@ -1,4 +1,4 @@
-WIRELESS ANDROID AUTO MOD 1.2.0
+WIRELESS ANDROID AUTO MOD 1.3.0
 Mazda Connect, firmware 74.00.324A only. United States only.
 
 SET UP

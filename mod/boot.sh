@@ -1,0 +1,171 @@
+#!/bin/sh
+# The installed mod's supervisor, started at every boot by the hook in
+# /jci/scripts/stage_gap2.sh. It waits for the dongle, runs one session with
+# install-patches.sh, and waits again once the dongle has been unplugged.
+# Every check that fails means: do nothing, the car stays stock.
+R=${WAA_ROOT:-}
+D=$R/tmp/mnt/data_persist/waa
+P=$D/payload
+RUN=$R/tmp/waa-usb
+LOCK=$R/tmp/waa-step5c.lock
+CRASH=$R/tmp/mnt/data_persist/waa-crash
+DIALOG=$R/jci/tools/jci-dialog
+TICK=${WAA_TICK:-5}
+GOOD_SECS=${WAA_GOOD_SECS:-60}
+if [ -z "$R" ]; then
+    # Normally inherited from the service manager; the pop-ups need it.
+    [ -n "$XDG_RUNTIME_DIR" ] || . /etc/profile >/dev/null 2>&1
+    PATH="/sbin:/bin:/usr/sbin:/usr/bin${PATH:+:$PATH}"
+    export PATH
+fi
+LC_ALL=C
+export LC_ALL
+[ -d "$P" ] || exit 0
+# One supervisor per boot (/tmp is empty after a restart).
+mkdir "$R/tmp/waa-boot.lock" 2>/dev/null || exit 0
+uptime_s() { local u rest; read -r u rest < "$R/proc/uptime"; echo "${u%%.*}"; }
+say() { printf '%s %s\n' "$(uptime_s)" "$1" >> "$D/boot.log"; }
+stop() { say "stop: $1"; sync; exit 0; }
+num() { local v=; read -r v < "$1" 2>/dev/null; case "$v" in ''|*[!0-9]*) v=0 ;; esac; echo "$v"; }
+sha() { openssl dgst -sha256 "$1" 2>/dev/null | sed 's/.* //'; }
+# One pop-up, once the screen is up, gone again after 20 s.
+notice() {
+    local pid
+    [ -x "$DIALOG" ] || return 0
+    while [ "$(uptime_s)" -lt "${WAA_UPTIME_MIN:-120}" ]; do sleep 2; done
+    "$DIALOG" --info --title="WIRELESS ANDROID AUTO MOD" --text="$1" --no-cancel >/dev/null 2>&1 &
+    pid=$!
+    sleep "${WAA_NOTICE_SECS:-20}"
+    kill "$pid" 2>/dev/null
+}
+if [ "$(wc -c < "$D/boot.log" 2>/dev/null || echo 0)" -gt 65536 ]; then
+    tail -n 200 "$D/boot.log" > "$D/boot.log.new" && mv "$D/boot.log.new" "$D/boot.log"
+fi
+# The car's own unexpected-shutdown flag, for the log only.
+say "boot, clock $(cat "$R"/sys/class/rtc/rtc*/since_epoch 2>/dev/null | head -n 1), flag $(head -c 1 "$R/tmp/mnt/data/unexpectedshutdownflag" 2>/dev/null)"
+# A session log that is still here ended with the power going off or a crash.
+# Keep the newest five; SAVE LOGS copies them to the stick.
+if [ -s "$CRASH/last.txt" ]; then
+    mkdir -p "$D/logs"
+    for i in 4 3 2 1; do [ ! -f "$D/logs/session-$i.txt" ] || mv "$D/logs/session-$i.txt" "$D/logs/session-$((i + 1)).txt"; done
+    mv "$CRASH/last.txt" "$D/logs/session-1.txt"
+fi
+[ ! -e "$D/disabled" ] || stop disabled
+
+# --- Did the last start crash the car? ---
+# install-patches.sh writes "attempt" just before the driver loads; it is
+# refreshed below and removed once the start has worked. The car's wall clock
+# starts at 0 on every boot, so the hardware clock is used: a car that is back
+# within 3 minutes of the last refresh crashed. Anything else, or no usable
+# clock, counts as a drive that ended early. Two crashes in a row, or six early
+# ends in a row, turn the mod off.
+rtc_s() { local f v=; for f in "$R"/sys/class/rtc/rtc*/since_epoch; do [ ! -r "$f" ] || { read -r v < "$f"; break; }; done; case "$v" in ''|*[!0-9]*) v=0 ;; esac; echo "$v"; }
+if [ -f "$D/attempt" ]; then
+    last=$(num "$D/attempt") now=$(rtc_s) gap=unknown
+    [ "$last" = 0 ] || [ "$now" = 0 ] || gap=$((now - $(uptime_s) - last))
+    if [ "$gap" != unknown ] && [ "$gap" -ge -10 ] && [ "$gap" -le 180 ]; then
+        echo $(($(num "$D/crashes") + 1)) > "$D/crashes"
+    else
+        echo $(($(num "$D/early") + 1)) > "$D/early"
+    fi
+    rm -f "$D/attempt"
+    say "unfinished start: gap $gap, crashes $(num "$D/crashes"), early ends $(num "$D/early")"
+    if [ "$(num "$D/crashes")" -ge 2 ] || [ "$(num "$D/early")" -ge 6 ]; then
+        : > "$D/disabled"
+        sync
+        notice "Wireless Android Auto turned itself off\nafter several failed starts.\nTo turn it on again, choose INSTALL from the USB stick."
+        stop "turned off"
+    fi
+    sync
+fi
+started_ok() { rm -f "$D/attempt" "$D/crashes" "$D/early"; sync; }
+
+V=$(sed -n 's/^JCI_SW_VER="*\([^"]*\).*/\1/p' "$R/jci/version.ini" | tr -d '\r')$(sed -n 's/^JCI_SW_VER_PATCH="*\([^"]*\).*/\1/p' "$R/jci/version.ini" | tr -d '\r')
+case "$V" in *_74.00.324A) ;; *) stop firmware ;; esac
+dongle() {
+    local d v p
+    for d in "$R"/sys/bus/usb/devices/*; do
+        [ -r "$d/idVendor" ] && [ -r "$d/idProduct" ] || continue
+        read -r v < "$d/idVendor"
+        read -r p < "$d/idProduct"
+        case "$IDS" in *" $v:$p "*) return 0 ;; esac
+    done
+    return 1
+}
+IDS=" $(tr '\r\n' '  ' < "$P/usb-ids.txt") "
+# Uninstalled, or replaced by a new install: the running copy is out of date.
+ME=$(stat -c %i "$P/boot.sh")
+current() { [ "$(stat -c %i "$P/boot.sh" 2>/dev/null)" = "$ME" ] && [ ! -e "$D/disabled" ]; }
+payload_ok() {
+    ( cd "$P" && [ -s PAYLOAD.SHA256 ] && while read -r h f; do
+        [ "$(sha "$f")" = "$h" ] || exit 1
+    done < PAYLOAD.SHA256 )
+}
+# The newest three run folders of sessions that ended with the car still on.
+save_run() {
+    local d f
+    current || return 0
+    mkdir -p "$D/runs" || return 0
+    rm -rf "$D/runs/3"
+    [ ! -d "$D/runs/2" ] || mv "$D/runs/2" "$D/runs/3"
+    [ ! -d "$D/runs/1" ] || mv "$D/runs/1" "$D/runs/2"
+    mkdir "$D/runs/1" || return 0
+    for d in "$RUN"/WAA-STEP5C-RUN*; do
+        [ -d "$d" ] || continue
+        for f in "$d"/*; do
+            [ -f "$f" ] || continue
+            tail -c 262144 "$f" > "$D/runs/1/${f##*/}"
+        done
+    done
+    sync
+}
+cycles=0
+while :; do
+    n=0
+    until dongle; do
+        [ "$n" = 1 ] || say "waiting for the dongle"
+        n=1
+        sleep "$TICK"
+        current || { [ ! -d "$D" ] || say "stop: replaced"; exit 0; }
+    done
+    current || exit 0
+    cycles=$((cycles + 1))
+    [ "$cycles" -le 20 ] || stop "too many restarts"
+    payload_ok || stop payload
+    # A session started from the stick has priority, and so do its results.
+    [ ! -d "$LOCK" ] && [ ! -e "$RUN/RUN-BASE" ] || stop busy
+    rm -rf "$RUN"
+    ( umask 077; mkdir "$RUN" ) && cp -p "$P"/* "$RUN/" && : > "$RUN/RESIDENT" || { rm -rf "$RUN"; stop copy; }
+    say "start $cycles"
+    ( cd "$RUN" && WAA_RESIDENT=1 WAA_USBWIFI_STAGED=1 exec sh "$RUN/install-patches.sh" </dev/null >/dev/null 2>&1 ) &
+    pid=$!
+    good=0 ready=0
+    while kill -0 "$pid" 2>/dev/null; do
+        sleep "$TICK"
+        [ "$good" = 0 ] || continue
+        if [ "$ready" = 0 ]; then
+            if grep -q ' bds-ready$' "$RUN"/WAA-STEP5C-RUN1/marks.txt 2>/dev/null; then ready=$(uptime_s); fi
+        elif [ $(($(uptime_s) - ready)) -ge "$GOOD_SECS" ]; then
+            good=1
+            current && started_ok
+            say "running"
+            continue
+        fi
+        # The time only: this decides crash or early end at the next boot.
+        [ ! -f "$D/attempt" ] || { rtc_s > "$D/attempt.new" && mv "$D/attempt.new" "$D/attempt" && sync; }
+    done
+    wait "$pid" 2>/dev/null
+    current && started_ok
+    REP="$RUN/WAA-STEP5C-RUN1/report.txt"
+    result=$(sed -n 's/^result=//p' "$REP" 2>/dev/null | tail -n 1)
+    recovery=$(sed -n 's/^recovery=//p' "$REP" 2>/dev/null | tail -n 1)
+    ack=$(sed -n 's/^done_ack=//p' "$REP" 2>/dev/null | tail -n 1)
+    save_run
+    rm -rf "$RUN"
+    current || exit 0
+    say "ended: ${result:-none} ${ack:-none} ${recovery:-none}"
+    case "$recovery" in restored|not-needed) ;; *) stop "stock state not confirmed" ;; esac
+    # Unplugged (or a loose contact): start again when it is back. Any other
+    # end is a fault; one try per drive is enough.
+    [ "$ack" = dongle-out ] || ! dongle || stop "failed"
+done

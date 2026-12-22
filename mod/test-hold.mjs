@@ -15,18 +15,18 @@ const car = src.match(/\n    QUIET_HOLD_SECS=(\d+)\n    DROP_SECS=(\d+)\n/);
 assert.deepEqual([car[1], car[2]], ['43200', '300']);
 
 // `events` maps a second to shell run at that second.
-async function run(events, { hold = 400, state = '770', usb = 1, setup = '' } = {}) {
+async function run(events, { hold = 400, state = '770', usb = 1, setup = '', resident = 0 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'waa-hold-'));
   fs.mkdirSync(path.join(dir, 'sys/class/net/wlan1'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'status'), '');
   if (state !== null) fs.writeFileSync(path.join(dir, 'state'), `${state}\n`);
   const cases = Object.entries(events).map(([t, c]) => `${t}) ${c} ;;`).join('\n');
   const sh = `D='${dir}'; WAA_ROOT=$D; AAWL=$D; WORK=$D; STATUS=$D/status; IF=wlan1
-USBWIFI=${usb}; UW_FLOW=1; QUIET_HOLD_SECS=${hold}; DROP_SECS=30; GONE_SECS=5; HOLD_LOG_MAX=1000000
+USBWIFI=${usb}; UW_FLOW=1; RESIDENT=${resident}; AAPA=a; NEW_PID=7; stable=yes; proc_pid() { cat $D/pid 2>/dev/null || echo 7; }; QUIET_HOLD_SECS=${hold}; DROP_SECS=30; GONE_SECS=5; HOLD_LOG_MAX=1000000
 T=0
 kv() { echo "$1=$2"; }
 mark() { echo "mark=$1"; }
-close_popup() { :; }; touch_lockout_lift() { :; }; touch_lockout_restore() { :; }; crash_log_start() { :; }; crash_log_stop() { :; }; hold_begin() { :; }; hold_end() { :; }; cap999() { printf %s "$1"; }
+close_popup() { :; }; touch_lockout_lift() { echo lift@$T; }; touch_lockout_restore() { echo restore@$T; }; crash_log_start() { :; }; crash_log_stop() { :; }; hold_begin() { :; }; hold_end() { :; }; cap999() { printf %s "$1"; }
 sleep() { T=$((T + 1)); case $T in
 ${cases}
 *) : ;; esac; }
@@ -56,6 +56,11 @@ const cases = [
   ['internal radio ignored', run({ 100: out }, { usb: 0 }), /ack=timer/],
   ['no state file: trail', run({ 10: t(1) }, { state: null, hold: 90 }), /ack=dropped/],
   ['no state file: capped trail', run({ 10: t(12) }, { state: null, hold: 90 }), /ack=timer/],
+  // Installed (1.3.0): no time limit, the phone may be away for hours, and
+  // Mazda's touch lockout is back on 10 s after the phone has gone.
+  ['installed: phone away for long, back, dongle out', run({ 100: st('000'), 700: st(770), 900: out }, { resident: 1 }),
+    /lift@0\nrestore@109\nlift@700\n[\s\S]*viewed_secs=904\nhold_drops=1\n[\s\S]*ack=dongle-out/],
+  ['installed: jciAAPA replaced ends it', run({ 100: 'echo 8 > $D/pid' }, { resident: 1 }), /viewed_secs=120\n[\s\S]*ack=aapa-restarted/],
   ['log trimmed, end kept', run({}, { hold: 130, setup: 'head -c 3000000 /dev/zero | tr "\\000" x > $D/hostapd.log' }),
     /hold_log_trims=1\n[\s\S]*ack=timer\n\s*262144/]
 ];

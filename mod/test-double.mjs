@@ -121,6 +121,10 @@ if (cmd === 'jci-dialog') {
     if (text.includes('Hold SSH over Ethernet')) process.exit(1);
     // 1.1.0: after saving dongle results, decline another run unless asked.
     if (text.includes('Start another USB Wi-Fi run')) process.exit(process.env.STEP5C_USBWIFI_ANOTHER === '1' ? 0 : 1);
+    // 1.3.0: the install menu; RUN ONCE unless the case names an answer.
+    if (/Install Wireless Android Auto on this car|INSTALL again|Choose INSTALL to turn/.test(text)) process.exit(process.env.STEP5C_MENU === 'install' ? 0 : 1);
+    if (text.includes('Remove Wireless Android Auto')) process.exit(process.env.STEP5C_MENU === 'uninstall' ? 0 : 1);
+    if (text.includes('Copy the logs from the car')) process.exit(process.env.STEP5C_MENU === 'logs' ? 0 : 1);
     // 1.0.52: the Android Auto question comes first; these cases answer
     // OTHER there and reach the automatic hotspot question.
     if (mode.startsWith('hotspot-auto'))
@@ -597,7 +601,7 @@ if (cmd === 'jci-dialog') {
         // behind. Post-create lines (update_info and later) arrive only via
         // the waa-handshake branch below, in the real order: nothing the
         // phone has not done yet is visible before the handshake runs.
-        const status = ['shim=1.2.0'];
+        const status = ['shim=1.3.0'];
         if (fs.existsSync(path.join(aawl, 'touch'))) status.push('touch=on');
         if (mode === 'stock-missing') status.push('load=dlopen-failed');
         else {

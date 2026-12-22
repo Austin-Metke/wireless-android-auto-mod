@@ -5,6 +5,7 @@ import fs from 'node:fs';
 
 const LINES = 5, CHARS = 63;
 const source = fs.readFileSync(new URL('./stick.sh', import.meta.url), 'utf8');
+const boot = fs.readFileSync(new URL('./boot.sh', import.meta.url), 'utf8');
 let checked = 0;
 const check = (text, where) => {
   const lines = text.split('\\n');
@@ -12,12 +13,17 @@ const check = (text, where) => {
   for (const line of lines) assert.ok(line.length <= CHARS, `${where}: ${line.length} chars: ${line}`);
   checked++;
 };
-source.split('\n').forEach((line, i) => {
+for (const [file, text] of [['stick.sh', source], ['boot.sh', boot]]) text.split('\n').forEach((line, i) => {
   if (/^\s*#/.test(line)) return;
-  const calls = /(?:\bpopup|\bask(?:_for|_hold)?\b[^"]*(?:"\$\w+"[^"]*)?|\bfail [a-z0-9-]+|--text=|\b(?:MESSAGE|STALL_TEXT|RUN_TEXT|hold_text)=)\s*"((?:[^"\\]|\\.)*)"/g;
-  for (const [, text] of line.matchAll(calls)) check(text, `stick.sh:${i + 1}`);
+  const calls = /(?:\bpopup|\bnotice|\bmenu_done|\bmenu_ask[^\"]*(?:\"[A-Z ]+\"[^\"]*)*|\bask(?:_for|_hold)?\b[^"]*(?:"\$\w+"[^"]*)?|\bfail [a-z0-9-]+|--text=|\b(?:MESSAGE|STALL_TEXT|RUN_TEXT|hold_text)=|\bn=)\s*"((?:[^"\\]|\\.)*)"/g;
+  for (const [, text] of line.matchAll(calls)) check(text, `${file}:${i + 1}`);
 });
 assert.ok(checked > 60, `only ${checked} texts found`);
+
+// resident.sh's messages are shown as one line under a heading.
+const resident = fs.readFileSync(new URL('./resident.sh', import.meta.url), 'utf8');
+for (const [, text] of resident.matchAll(/\b(?:die|echo) "([A-Z][^"]*)"/g)) check(text, 'resident.sh');
+assert.ok(/menu_done "Installed\. /.test(source) && checked > 80, 'menu texts are checked');
 
 // The longest end of a dongle run: a two-line result, then one line each for
 // Bluetooth, stock state and the save. The save line must still be drawn.

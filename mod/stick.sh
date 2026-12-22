@@ -7,7 +7,7 @@
 # it the Wi-Fi info, so no userspace listener is started. No phone payload is
 # logged; credentials travel only through mode-0600 runtime files.
 
-WAA_STEP5C_VERSION=1.2.0
+WAA_STEP5C_VERSION=1.3.0
 TEST=${WAA_TEST_MODE:-0}
 if [ "$TEST" = 1 ]; then
     case "${WAA_ROOT:-}" in /*) ;; *) exit 1 ;; esac
@@ -81,6 +81,12 @@ USB=$(CDPATH='' cd "$(dirname "$0")" && pwd) || exit 1
 # override a setting. Without it, the empty files work as before. A line that
 # is not understood keeps its safe default and is named in the RUN dialog.
 SETTINGS="$USB/settings.txt"
+# 1.3.0: started by boot.sh from the car's own storage. No questions and no
+# progress pop-ups; the session has no time limit and ends when the dongle is
+# unplugged or the car is switched off.
+RESIDENT=${WAA_RESIDENT:-0}
+RESIDENT_DIR="$WAA_ROOT/tmp/mnt/data_persist/waa"
+RES_GONE=0
 SETTINGS_ON=0 SET_BAND=5 SET_TOUCH=off SET_ETH=off SET_CRASH=off SET_BAD=
 settings_read() {
     local line key val n=0 tab cr
@@ -107,6 +113,8 @@ settings_read() {
         esac
     done < "$SETTINGS"
     [ "${#SET_BAD}" -le 12 ] || SET_BAD="$(printf '%.9s' "$SET_BAD")..."
+    # Installed: the dongle has the port, and no SSH key is stored on the car.
+    [ "$RESIDENT" = 0 ] || SET_ETH=off
 }
 # flag NAME: is this option on, from settings.txt or its empty file?
 flag() {
@@ -280,6 +288,8 @@ UW_BAND=5
 UW_IF_WAIT_SECS=${WAA_UW_IF_WAIT_SECS:-300}
 UW_SAVE_WAIT_SECS=${WAA_UW_SAVE_WAIT_SECS:-600}
 UW_SAVED=0 UW_SAVE_FAILS=0 UW_UP=0
+MENU_SECS=${WAA_MENU_SECS:-20}
+MENU_WAIT_SECS=${WAA_MENU_WAIT_SECS:-240}
 # 1.0.59: 30 fps video, opt-in with an empty WAA-FPS-30 (wireless runs
 # only). The stock attribute XMLs put <fps> and decoder_additional_depth
 # outside <resolution>, so aap_service's parser (aap_get_config_from_xml
@@ -334,6 +344,8 @@ ssh_fail=none
 ssh_exit=none
 ssh_err_bytes=none
 RESULT=interrupted
+done_ack=none
+HOLD_TRIMS=0
 MESSAGE="Wireless Android Auto was interrupted."
 RECOVERY=not-needed
 # Hold text when the session started but never reached CONNECTED. RUN44 and
@@ -366,6 +378,7 @@ close_popup() {
     wait "$pid" 2>/dev/null
 }
 popup() {
+    [ "$RESIDENT" = 0 ] || [ "${2:-}" = always ] || return 0
     close_popup
     [ -x "$DIALOG" ] || { printf '%s\n' "$1" >&2; return 0; }
     "$DIALOG" --info --title="$UI_TITLE" --text="$1" --no-cancel >/dev/null 2>&1 &
@@ -561,14 +574,18 @@ quiet_hold() {
     touch_lockout_lift
     crash_log_start
     done_ack=timer
-    while [ "$i" -lt "$QUIET_HOLD_SECS" ]; do
+    while [ "$RESIDENT" = 1 ] || [ "$i" -lt "$QUIET_HOLD_SECS" ]; do
         sleep 1
         i=$((i + 1))
         if session_is_down; then
             down=$((down + 1))
             [ "$was" = down ] || drops=$((drops + 1))
             was=down
+            # Installed, the wait for the phone can last all day: Mazda's
+            # touch lockout is only lifted while Android Auto is there.
+            [ "$RESIDENT" = 0 ] || [ "$down" != 10 ] || touch_lockout_restore
         else
+            [ "$RESIDENT" = 0 ] || [ "$was" = up ] || touch_lockout_lift
             down=0
             was=up
         fi
@@ -582,7 +599,14 @@ quiet_hold() {
             mark dongle-removed
             break
         fi
-        if [ "$down" -ge "$DROP_SECS" ]; then
+        if [ "$RESIDENT" = 1 ]; then
+            if [ $((i % 60)) -eq 0 ] && [ "$(proc_pid "$AAPA")" != "$NEW_PID" ]; then
+                stable=no
+                done_ack=aapa-restarted
+                mark aapa-restarted
+                break
+            fi
+        elif [ "$down" -ge "$DROP_SECS" ]; then
             done_ack=dropped
             mark session-dropped
             break
@@ -603,7 +627,7 @@ quiet_hold() {
 # (car RUN30 restored 3 s after connect because this hold was skipped).
 ask_done_hold() {
     local rc
-    if [ "$sess_connected" = yes ]; then
+    if [ "$sess_connected" = yes ] || [ "$RESIDENT" = 1 ]; then
         quiet_hold
         return
     fi
@@ -774,7 +798,7 @@ verify_payload() {
     while read -r expected rel extra; do
         [ -z "$extra" ] || return 1
         case "$rel" in
-            install-patches.sh|aawl-shim.so|aac-hook.bin|pty-watch.awk|throughput-watch.awk|tx-trace.sh|tx-trace.awk|hotspot-auto.sh|hotspot-scan.awk|join-watch|wl-cca|waa-handshake|TOUCHTUNE.ID|LAUNCHER.NAME|jci-autoupdate|8821au.ko) ;;
+            install-patches.sh|aawl-shim.so|aac-hook.bin|pty-watch.awk|throughput-watch.awk|tx-trace.sh|tx-trace.awk|hotspot-auto.sh|hotspot-scan.awk|join-watch|wl-cca|waa-handshake|TOUCHTUNE.ID|LAUNCHER.NAME|jci-autoupdate|8821au.ko|boot.sh|resident.sh|stage_gap2.hooked.sh|usb-ids.txt) ;;
             *) return 1 ;;
         esac
         case "$seen" in *"|$rel|"*) return 1 ;; esac
@@ -787,8 +811,9 @@ verify_payload() {
         [ "$rel" = aawl-shim.so ] && SHIM_SHA256=$expected
         count=$((count + 1))
     done < "$USB/PAYLOAD.SHA256"
-    # 1.1.0: 16 with the dongle driver, which WAA-USB-WIFI requires.
-    case "$seen" in *'|8821au.ko|'*) [ "$count" = 16 ] || return 1 ;;
+    # 20 with the dongle driver, which WAA-USB-WIFI requires, and the
+    # permanent install's four files.
+    case "$seen" in *'|8821au.ko|'*) [ "$count" = 20 ] || return 1 ;;
         *) [ "$count" = 15 ] && [ "$USBWIFI" = 0 ] || return 1 ;; esac
     [ -n "$SHIM_SHA256" ]
 }
@@ -3892,12 +3917,65 @@ usbwifi_wanted() {
     esac
     awk -v n="$1" '{ sub(/^[0-9a-f]+  /, "") } $0 == n { f = 1 } END { exit !f }' "$USB/PAYLOAD.SHA256"
 }
+# Menu question: returns the answer; no answer in time closes the menu.
+menu_ask() {
+    local rc
+    ask "$@"
+    rc=$?
+    [ "$rc" -lt 128 ] || exit 0
+    return "$rc"
+}
+menu_done() { popup "$1"; sleep "$MENU_SECS"; close_popup; exit "${2:-0}"; }
+resident_do() { WAA_ROOT="$WAA_ROOT" sh "$USB/resident.sh" "$@" 2>/dev/null | tail -n 1; }
+resident_install() {
+    local out
+    popup "Installing. Do not turn the car off\nand leave the stick plugged in..."
+    verify_payload || menu_done "USB integrity check failed.\nExtract a fresh copy of the ZIP to the stick.\nNothing was changed on the car." 1
+    mount -o rw,remount "$USB" 2>/dev/null || menu_done "Cannot make this USB writable.\nNothing was changed on the car." 1
+    ensure_credentials || menu_done "Could not prepare the Wi-Fi credentials." 1
+    out=$(resident_do install "$USB")
+    [ "$out" = installed ] || menu_done "Not installed.\n$out" 1
+    menu_done "Installed. Unplug the stick, plug in the Wi-Fi dongle\nand restart the car. Leave the dongle plugged in.\nTo undo it, choose UNINSTALL from this stick."
+}
+# 1.3.0: what this stick should do. Returns only for RUN ONCE.
+resident_menu() {
+    local st out n=0
+    st=$(resident_do status)
+    case "$st" in
+        "hook=stock payload=no "*)
+            menu_ask INSTALL "RUN ONCE" "Install Wireless Android Auto on this car?\nIt then starts by itself when the Wi-Fi dongle is plugged in.\nIt changes one startup file. UNINSTALL puts it back.\nPark first, and keep the car on until it is done." || return 0
+            resident_install ;;
+        hook=unknown*|hook=missing*) return 0 ;;
+    esac
+    # Installed. A session may still be ending after the dongle came out.
+    while [ -d "$LOCK" ] || { [ -e "$UW_DIR/RESIDENT" ] && [ "$n" -lt 30 ]; }; do
+        [ "$n" != 0 ] || popup "Wireless Android Auto is stopping.\nUnplug the Wi-Fi dongle if it is still plugged in.\nPlease wait..."
+        n=$((n + 2))
+        [ "$n" -le "$MENU_WAIT_SECS" ] || menu_done "Wireless Android Auto is still running.\nUnplug the Wi-Fi dongle, wait a minute\nand insert the stick again." 1
+        sleep 2
+    done
+    case "$st" in *disabled=yes) n="Wireless Android Auto turned itself off after failed starts.\nChoose INSTALL to turn it on again." ;;
+        *) n="Wireless Android Auto is installed.\nINSTALL again to use this stick's version and settings.txt?" ;; esac
+    if menu_ask INSTALL OTHER "$n"; then resident_install; fi
+    if menu_ask UNINSTALL OTHER "Remove Wireless Android Auto from this car?\nThe original startup file is put back.\nPark first, and keep the car on until it is done."; then
+        popup "Uninstalling. Do not turn the car off..."
+        out=$(resident_do uninstall)
+        [ "$out" = uninstalled ] || menu_done "Not removed.\n$out" 1
+        menu_done "Removed. The original startup file is back.\nRestart the car."
+    fi
+    if menu_ask "SAVE LOGS" CLOSE "Copy the logs from the car to this stick?"; then
+        mount -o rw,remount "$USB" 2>/dev/null
+        out=$(resident_do logs "$USB")
+        case "$out" in WAA-LOGS-*) menu_done "Logs saved in $out." ;; *) menu_done "Logs not saved.\n$out" 1 ;; esac
+    fi
+    exit 0
+}
 usbwifi_stage() {
     local f n d
     [ -d "$WAA_ROOT/jci" ] || exit 1
     # A dongle run is active (it waits for this stick itself at its end).
-    [ -d "$LOCK" ] && exit 0
-    if [ -d "$UW_DIR" ] && usbwifi_pending; then
+    [ -d "$LOCK" ] && [ ! -e "$UW_DIR/RESIDENT" ] && exit 0
+    if [ -d "$UW_DIR" ] && [ ! -e "$UW_DIR/RESIDENT" ] && usbwifi_pending; then
         usbwifi_save_to "$USB"
         if [ "$UW_SAVE_FAILS" != 0 ]; then
             popup "Could not save $UW_SAVE_FAILS USB Wi-Fi result folder(s).\nThey stay on the car until it is turned off.\nTry another stick insertion."
@@ -3908,6 +3986,7 @@ usbwifi_stage() {
         rm -rf "$UW_DIR"
         ask RUN DONE "Saved $UW_SAVED USB Wi-Fi result folder(s) to this stick.\nStart another USB Wi-Fi run now?" || exit 0
     fi
+    [ -f "$USB/resident.sh" ] && [ "$SETTINGS_ON" = 1 ] && resident_menu
     rm -rf "$UW_DIR"
     verify_payload ||
         { popup "USB integrity check failed.\nExtract a fresh copy of the ZIP (with 8821au.ko)."; sleep 10; close_popup; exit 1; }
@@ -3954,6 +4033,12 @@ usbwifi_stage() {
 usbwifi_up() {
     local i=0 rc stick_left=none found_at=none name
     mark usbwifi-start
+    # From here a fault could crash the car: boot.sh must know of this start.
+    if [ "$RESIDENT" = 1 ]; then
+        rc=$(cat "$WAA_ROOT"/sys/class/rtc/rtc*/since_epoch 2>/dev/null | head -n 1)
+        echo "${rc:-0}" > "$RESIDENT_DIR/attempt" && sync && [ -s "$RESIDENT_DIR/attempt" ] ||
+            fail attempt-write "The car's storage is not writable."
+    fi
     [ -f "$USB/$UW_KO" ] || fail usbwifi-module "The Wi-Fi dongle driver (8821au.ko) is missing."
     if [ -d "$WAA_ROOT/sys/module/$UW_MOD" ]; then
         kv usbwifi_module already-loaded
@@ -4015,6 +4100,7 @@ usbwifi_down() {
 # Phase B, end of run: wait for the stick and save the results to it.
 usbwifi_finish() {
     local i=0 mnt=
+    [ "$RESIDENT" = 0 ] || return 0
     [ "$UW_STAGED" = 1 ] && [ "$UW_FLOW" = 1 ] || return 0
     usbwifi_pending || return 0
     popup "Unplug the Wi-Fi dongle, then plug the USB stick back in\nto save the results before turning the car off.\n$MESSAGE"
@@ -4081,6 +4167,17 @@ cleanup() {
     usbwifi_finish
     [ "$LOCKED" = 0 ] || rmdir "$LOCK" 2>/dev/null
     [ -z "$OUT" ] || MESSAGE="$MESSAGE\nResults: ${OUT##*/}"
+    if [ "$RESIDENT" = 1 ]; then
+        # One short notice, only for a fault with the dongle still plugged in.
+        case "$RESULT:$done_ack" in complete:*|*:dongle-out|interrupted:*) ;; *)
+            if [ -e "$WAA_ROOT/sys/class/net/$IF" ]; then
+                popup "$MESSAGE" always
+                sleep "$MENU_SECS"
+                close_popup
+            fi ;;
+        esac
+        exit "$status_code"
+    fi
     popup "$MESSAGE"
     exit "$status_code"
 }
@@ -4395,7 +4492,7 @@ if [ "$SETTINGS_ON" = 1 ]; then
     [ -z "$SET_BAD" ] || { kv settings_bad_lines "$SET_BAD"
         RUN_TEXT="$RUN_TEXT\nsettings.txt line $SET_BAD not understood. Default used."; }
 fi
-if ! ask RUN OTHER "$RUN_TEXT"; then
+if [ "$RESIDENT" = 0 ] && ! ask RUN OTHER "$RUN_TEXT"; then
     # 1.0.58: offered only while SSH over Ethernet is up.
     if [ "$ETH_READY" = 1 ] && ask SSH OTHER "Hold SSH over Ethernet without a test?\nNo Wi-Fi network, no Android Auto.\nUp to 60 minutes."; then
         MODE=eth-ssh
@@ -4730,12 +4827,34 @@ video_proj=none
 post_watch_secs=0
 post_watch_reason=none
 post_watch_trigger=none
-while [ "$(date +%s)" -lt "$deadline" ]; do
+# Installed: the phone may come hours later. After the first WATCH_SECS look
+# for it every second, but do the full (costlier) pass only every fifth.
+# Returns 1 when the dongle is gone or jciAAPA was restarted.
+resident_idle() {
+    local i=0
+    while :; do
+        if [ -e "$WAA_ROOT/sys/class/net/$IF" ]; then RES_GONE=0; else RES_GONE=$((RES_GONE + 1)); fi
+        if [ "$RES_GONE" -ge "$GONE_SECS" ]; then
+            done_ack=dongle-out
+            mark dongle-removed
+            return 1
+        fi
+        [ "$stable" = yes ] || return 1
+        [ "$(date +%s)" -ge "$deadline" ] || return 0
+        [ "$(wc -l < "$WORK/pty.events")" -lt "$event" ] || return 0
+        i=$((i + 1))
+        [ "$i" -lt 5 ] || { hold_trim_logs; return 0; }
+        sleep 1
+    done
+}
+while [ "$RESIDENT" = 1 ] || [ "$(date +%s)" -lt "$deadline" ]; do
     [ "$(proc_pid "$AAPA")" = "$NEW_PID" ] || stable=no
+    [ "$RESIDENT" = 0 ] || resident_idle || break
     PTY=$(sed -n "${event}p" "$WORK/pty.events")
     if [ -n "$PTY" ]; then
         event=$((event + 1))
         attempts=$((attempts + 1))
+        [ "$RESIDENT" = 0 ] || deadline=$(($(date +%s) + WATCH_SECS))
         : > "$WORK/responder.status"
         timeout -s KILL -t "$RESP_SECS" "$USB/waa-handshake" "$WAA_ROOT$PTY" \
             "$WORK/responder.conf" > "$WORK/responder.status" 2>/dev/null &
@@ -4811,7 +4930,7 @@ done
 # bounded diagnostic window, then classify the ending explicitly.  This is
 # deliberately not an unbounded retry loop.
 refresh_session_status
-if [ "$started" != yes ] && [ "$joined" = yes ] && [ "$info_responses" -gt 0 ]; then
+if [ "$started" != yes ] && [ "$done_ack" != dongle-out ] && [ "$joined" = yes ] && [ "$info_responses" -gt 0 ]; then
     if [ "$tcp" = yes ] || grep -Eq '^session=(769|771)$' "$STATUS" 2>/dev/null; then
         post_watch_trigger=shim
     elif aa_socket_seen; then

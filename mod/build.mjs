@@ -12,6 +12,7 @@ import { pinned } from './launcher-pins.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const hash = data => createHash('sha256').update(data).digest('hex');
+export const RESIDENT = ['boot.sh', 'resident.sh', 'stage_gap2.hooked.sh', 'usb-ids.txt'];
 export const LIB_SHA256 = 'e9eb5e0d42719c98efc5ef86a270b4b3c86467aced55d4c8158bd99e06bbd436';
 const symbols = file => execFileSync('readelf', ['--dyn-syms', '-W', file], { encoding: 'utf8' })
   .split('\n').map(line => line.trim().split(/\s+/)).filter(f => /^[0-9]+:$/.test(f[0]));
@@ -294,6 +295,8 @@ export function build(launcherDir, rootfs, output, usbWifiKo = process.env.WAA_U
   files.set('aawl-shim.so', buildShim(rootfs).data);
   files.set('aac-hook.bin', buildAacHook());
   if (usbWifiKo) files.set('8821au.ko', verifyUsbWifiModule(usbWifiKo, rootfs));
+  // 1.3.0: the permanent install (resident.sh) and what it runs at boot.
+  if (usbWifiKo) for (const f of RESIDENT) files.set(f, fs.readFileSync(path.join(here, f)));
 
   const version = /^WAA_STEP5C_VERSION=([0-9]+\.[0-9]+\.[0-9]+)$/m
     .exec(files.get('install-patches.sh').toString())?.[1];
@@ -317,10 +320,10 @@ export function build(launcherDir, rootfs, output, usbWifiKo = process.env.WAA_U
       'Its complete corresponding source is the driver-source archive published next to this download. Licence text: GPL-2.0.txt.\n' : '') +
     'Handshake protocol derived from nisargjhaveri/WirelessAndroidAutoDongle (GPL-3.0-or-later).\n' +
     'Unmodified TouchTune launcher: https://github.com/Miatafy/TouchTune (GPL-3.0-or-later).\n' +
-    'It changes nothing permanently on the car; restarting the car undoes it.\n'));
+    'INSTALL changes one startup file on the car, /jci/scripts/stage_gap2.sh, and UNINSTALL restores it. RUN ONCE changes nothing permanently.\n'));
 
   const runtime = ['install-patches.sh', 'aawl-shim.so', 'aac-hook.bin', 'pty-watch.awk', 'throughput-watch.awk', 'tx-trace.sh', 'tx-trace.awk', 'hotspot-auto.sh', 'hotspot-scan.awk', 'join-watch', 'wl-cca',
-    'waa-handshake', 'TOUCHTUNE.ID', 'LAUNCHER.NAME', 'jci-autoupdate', ...(usbWifiKo ? ['8821au.ko'] : [])];
+    'waa-handshake', 'TOUCHTUNE.ID', 'LAUNCHER.NAME', 'jci-autoupdate', ...(usbWifiKo ? ['8821au.ko', ...RESIDENT] : [])];
   files.set('PAYLOAD.SHA256', Buffer.from(runtime.map(rel => `${hash(files.get(rel))}  ${rel}\n`).join('')));
 
   // No SSH key may ship: it would open other people's cars to its owner.
