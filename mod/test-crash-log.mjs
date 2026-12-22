@@ -36,7 +36,7 @@ r = run('crash_log_start; crash_log_stop', { storage: false }); assert.equal(r.o
 r = run('echo old > $U/CRASH-1.txt; mkdir -p $CRASH_DIR; crash_write; crash_write; crash_recover $U; have; crash_recover $U; ls $U');
 assert.equal(r.out, 'none\nCRASH-1.txt\nCRASH-2.txt\n'); assert.deepEqual(r.left, []);
 const t = r.got.find(x => x !== 'old\n');
-assert.match(t, /^version=9 touch=driving band=5\nup=812.50 state=770 jciAAPA=9000kB\/21thr memfree\/cached=5000\/7000 load=1.25\nup=/);
+assert.match(t, /^version=9 touch=driving band=5\nup=812.50 ign= state=770 jciAAPA=9000kB\/21thr memfree\/cached=5000\/7000 load=1.25\nup=/);
 assert.match(t, /--- shim\ntouch=on\n[\s\S]*--- audio\n13:32 [\s\S]*--- kernel\nOut of memory: kill process 77\n$/);
 assert.ok(t.length < 16001 && !/private|02:00/.test(t));
 // A stick that cannot be written keeps the log on the car.
