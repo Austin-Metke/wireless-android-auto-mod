@@ -106,6 +106,8 @@ try {
 
   execFileSync(process.execPath, [path.join(here, 'test-resident.mjs'), rootfs, path.join(work, 'package/usb')], { stdio: 'inherit' });
   ok('installer, boot supervisor and uninstaller on a fake car tree');
+  execFileSync(process.execPath, [path.join(here, 'test-fast-start.mjs'), rootfs], { stdio: 'inherit' });
+  ok('faster start: services settled first, 120 s otherwise');
 
   if (!usbwifiOnly) {
   // ---- The shipped shim binary on the CMU's loader ----
@@ -595,6 +597,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     }
     if (ethInUse) fs.mkdirSync(path.join(root, 'tmp/waa-eth'));
     fs.writeFileSync(path.join(root, 'sys/class/gpio/DI_TP1056/value'), '0\n');
+    if (!usbWifi?.noIgnition) { fs.mkdirSync(path.join(root, 'sys/class/gpio/CAN_Ignition_Status')); fs.writeFileSync(path.join(root, 'sys/class/gpio/CAN_Ignition_Status/value'), '1\n'); }
     fs.writeFileSync(path.join(root, 'sys/class/gpio/DI_TP1029/value'), '0\n');
     fs.writeFileSync(path.join(root, 'sys/class/net/wlan0/address'), '02:00:00:00:00:01\n');
     const mountsBase = '/dev/root / relfs rw 0 0\ntmpfs /tmp tmpfs rw 0 0\n';
@@ -691,7 +694,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
         ...(fwstat === 'stuck' ? { STEP5C_FWSTAT_STUCK: '1' } : {}),
         ...(eth !== null ? { STEP5C_ETH_ADAPTER: eth } : {}),
         ...(usbWifi ? { WAA_TEST_USBWIFI_FLOW: '1', STEP5C_USBWIFI: usbWifi.ap || '5g',
-          WAA_UW_IF_WAIT_SECS: '8', WAA_UW_SAVE_WAIT_SECS: '8',
+          WAA_IGN_CHECK_SECS: '1', WAA_IGN_SETTLE_SECS: '3', WAA_UW_IF_WAIT_SECS: '8', WAA_UW_SAVE_WAIT_SECS: '8',
           ...(usbWifi.insmod ? { STEP5C_USBWIFI_INSMOD: usbWifi.insmod } : {}) } : {}),
         ...env,
     };
@@ -1007,6 +1010,21 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     assert.equal(lvdsWord('usbwifi-resident'), 1, 'touch lockout back on');
     assert.ok(!caseCmds('usbwifi-resident').some(x => x.kind === 'dialog-open' && /Unplug the USB stick|Results|Ready for|Restoring/.test(x.text)), 'no pop-ups while driving');
     ok('Permanent install: menu install, two stick-free sessions in one boot, logs, uninstall restores the startup file');
+    // The car is switched off: the dongle loses power first. No service may be
+    // restarted until the ignition is back, then the session starts again.
+    r = await runCase('usbwifi-ignition', { testCase: 'success', runDir: '1', restartsAapa: 4, restartsBds: 4, env: rEnv,
+      usbWifi: { settings: 'touch = off\nlogs = on\n', resident: resident(async c => {
+        const ign = v => fs.writeFileSync(path.join(c.root, 'sys/class/gpio/CAN_Ignition_Status/value'), `${v}\n`);
+        const restarts = () => caseCmds('usbwifi-ignition').filter(x => /^restart-/.test(x.kind)).length;
+        c.plug(); await c.until(() => c.marks().includes(' viewing-start\n'), 'session 1');
+        const before = restarts(); assert.equal(before, 2);
+        ign(0); c.unplug(); await c.until(() => c.marks().includes(' ignition-off\n'), 'ignition off noticed'); await pause(8000);
+        assert.equal(restarts(), before, 'no restarts while the car is switching off'); assert.equal(c.ends().length, 0);
+        c.plug(); ign(1); await c.until(() => c.ends().length === 1, 'end 1'); assert.match(c.ends()[0], /dongle-out restored/);
+        await c.until(() => c.marks().includes(' viewing-start\n'), 'session 2 by itself'); c.unplug(); await c.until(() => c.ends().length === 2, 'end 2');
+      }) } });
+    has(r, ['fast_start=yes', 'ignition_start=1', 'ignition_end=on', 'recovery=restored'], 'usbwifi-ignition');
+    ok('Permanent install: car switched off and on again restarts nothing early and reconnects by itself');
     // No phone for longer than the stick's limit: it keeps waiting, quietly.
     r = await runCase('usbwifi-resident-wait', { testCase: 'no-handshake', runDir: '1', expected: 'no-handshake', env: rEnv,
       usbWifi: { settings: 'touch = off\nlogs = on\n', resident: resident(async c => {

@@ -97,7 +97,8 @@ const T = {
     c.plug(); await until(() => c.starts() === 2, 'second start'); assert.equal(fs.readFileSync(path.join(c.r, 'started'), 'utf8'), '11\n11\n');
   },
   async 'a failed start is tried once per drive and is not a crash'(k) {
-    const c = k(await ready()); c.plug(); await c.boot('fail'); assert.match(c.log(), /stop: failed\n$/); assert.equal(c.starts(), 1); assert.ok(!c.has('attempt')); assert.ok(!c.has('crashes'));
+    const c = k(await ready()); c.plug(); await c.boot('fail'); assert.match(c.log(), /stop: failed\n$/); assert.equal(c.starts(), 1); assert.ok(!c.has('attempt')); assert.ok(!c.has('crashes')); assert.ok(c.has('slow-start'), 'the next start waits longer');
+    await c.boot('fail'); assert.match(c.log(), /start 1, slow 0[\s\S]*start 1, slow 1/);
   },
   async 'two crashes in a row turn it off'(k) {
     const c = k(await ready()); c.plug(); c.boot('crash', 5000); await until(() => c.has('attempt') && /^5000/.test(fs.readFileSync(`${c.D}/attempt`)), 'refresh');

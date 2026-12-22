@@ -9,6 +9,9 @@
   crashes.
 - **SAVE LOGS** copies the logs from the car to the stick. **RUN ONCE** starts the
   mod without installing it.
+- Switching the car off no longer counts as unplugging the dongle. The mod then
+  leaves the car's services alone, and reconnects if the car comes back on.
+- Starts sooner: from about 80 seconds after the car, instead of 120.
 - `logs = on` keeps detailed logs of the last three sessions. No log is written when
   the car has less than 50 MB free.
 - With `touch = driving`, Mazda's touch lockout is only lifted while Android Auto is

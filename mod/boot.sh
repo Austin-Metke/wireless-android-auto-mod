@@ -78,6 +78,7 @@ if [ -f "$D/attempt" ]; then
         echo $(($(num "$D/early") + 1)) > "$D/early"
     fi
     rm -f "$D/attempt"
+    : > "$D/slow-start"
     say "unfinished start: gap $gap, crashes $(num "$D/crashes"), early ends $(num "$D/early")"
     if [ "$(num "$D/crashes")" -ge 2 ] || [ "$(num "$D/early")" -ge 6 ]; then
         : > "$D/disabled"
@@ -147,8 +148,10 @@ while :; do
     [ ! -d "$LOCK" ] && [ ! -e "$RUN/RUN-BASE" ] || stop busy
     rm -rf "$RUN"
     ( umask 077; mkdir "$RUN" ) && cp -p "$P"/* "$RUN/" && : > "$RUN/RESIDENT" || { rm -rf "$RUN"; stop copy; }
-    say "start $cycles"
-    ( cd "$RUN" && WAA_RESIDENT=1 WAA_USBWIFI_STAGED=1 exec sh "$RUN/install-patches.sh" </dev/null >/dev/null 2>&1 ) &
+    slow=0
+    [ ! -e "$D/slow-start" ] || slow=1
+    say "start $cycles, slow $slow"
+    ( cd "$RUN" && WAA_RESIDENT=1 WAA_SLOW_START=$slow WAA_USBWIFI_STAGED=1 exec sh "$RUN/install-patches.sh" </dev/null >/dev/null 2>&1 ) &
     pid=$!
     good=0 ready=0
     while kill -0 "$pid" 2>/dev/null; do
@@ -175,6 +178,8 @@ while :; do
     rm -rf "$RUN"
     current || exit 0
     say "ended: ${result:-none} ${ack:-none} ${recovery:-none}"
+    # A fault: wait the full two minutes from the next start on.
+    [ "$ack:$recovery" = dongle-out:restored ] || ! current || : > "$D/slow-start"
     case "$recovery" in restored|not-needed) ;; *) stop "stock state not confirmed" ;; esac
     # Unplugged (or a loose contact): start again when it is back. Any other
     # end is a fault; one try per drive is enough.

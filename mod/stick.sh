@@ -520,7 +520,7 @@ crash_sample() {
     rest=$(awk '$1 == "MemFree:" { f = $2 } $1 == "Cached:" { c = $2 } END { print f + 0 "/" c + 0 }' "$WAA_ROOT/proc/meminfo" 2>/dev/null)
     p=; [ ! -r "$AAWL/state" ] || read -r p < "$AAWL/state"
     read -r thr rss < "$WAA_ROOT/proc/loadavg"
-    echo "up=$up state=$p jciAAPA=$a memfree/cached=$rest load=$thr"
+    echo "up=$up ign=$(ign_read) state=$p jciAAPA=$a memfree/cached=$rest load=$thr"
 }
 crash_write() {
     crash_sample >> "$WORK/crash.trail"
@@ -569,6 +569,41 @@ crash_recover() {
         cmp -s "$CRASH_DIR/last.txt" "$1/CRASH-$n.txt" || return 0
     rm -f "$CRASH_DIR/last.txt" "$CRASH_DIR/last.new"
     rmdir "$CRASH_DIR" 2>/dev/null
+}
+# 1.3.0: switching the car off cuts the dongle's power while the unit is still
+# shutting down. RUN224 took that for an unplugged dongle and restarted jciAAPA
+# in the middle of it: it never came back, and the screen was blank when the
+# car was switched on again. The signal's meaning is not documented, so its
+# value at the start of the run (certainly "on") is the reference.
+IGN_FILE="$WAA_ROOT/sys/class/gpio/CAN_Ignition_Status/value"
+IGN_ON=
+IGN_SETTLE_SECS=${WAA_IGN_SETTLE_SECS:-30}
+IGN_CHECK_SECS=${WAA_IGN_CHECK_SECS:-10}
+ign_read() { local v=; [ ! -r "$IGN_FILE" ] || read -r v < "$IGN_FILE"; case "$v" in 0|1) printf %s "$v" ;; esac; }
+# Before any car service is restarted at the end: wait until the ignition has
+# been on for a while. If the car stays off, the unit loses power right here
+# with its services untouched, and starts normally next time.
+ignition_wait() {
+    local ok=0 need=$IGN_CHECK_SECS off=0
+    [ "$UW_UP" = 1 ] && [ ! -e "$WAA_ROOT/sys/class/net/$IF" ] || return 0
+    [ "$AAPA_RESTARTED" = 1 ] || [ "$BDS_RESTARTED" = 1 ] || return 0
+    if [ -z "$IGN_ON" ]; then
+        # No signal: give a car that is switching off the time to do so.
+        kv ignition_end unknown
+        sleep $((IGN_CHECK_SECS * 9))
+        return 0
+    fi
+    while [ "$ok" -lt "$need" ]; do
+        if [ "$(ign_read)" = "$IGN_ON" ]; then ok=$((ok + 1))
+        else
+            [ "$off" = 1 ] || mark ignition-off
+            off=1 ok=0 need=$IGN_SETTLE_SECS
+        fi
+        sleep 1
+    done
+    if [ "$off" = 1 ]; then mark ignition-on-again; kv ignition_end was-off
+    else kv ignition_end on
+    fi
 }
 quiet_hold() {
     local i=0 down=0 gone=0 was=up drops=0
@@ -2280,8 +2315,39 @@ flush_diag() {
 # Restarts must not run while the service manager is still finishing boot: an
 # smctl issued then can stall until the timeout (step 5b run 4). Wait for the
 # uptime gate with a "waiting" popup instead of failing.
+# 1.3.0, installed: the dongle and its network start at 60 s, because they do
+# not touch the car's services. Those are restarted from 80 s on, if all three
+# have kept their process since the first look (services_settled). In 5b run 4 a
+# restart at 49 s hung, and one at 109 s worked. boot.sh sets WAA_SLOW_START after
+# any start that went wrong: then the 120 s wait applies again.
+FAST_MIN=${WAA_FAST_MIN:-60}
+FAST_RESTART=${WAA_FAST_RESTART:-80}
+[ "$RESIDENT" = 1 ] && [ "${WAA_SLOW_START:-0}" = 0 ] && FAST=1 || FAST=0
+up_now() { local u rest; read -r u rest < "$WAA_ROOT/proc/uptime"; echo "${u%%.*}"; }
+services_up() {
+    proc_pid "$AAPA" >/dev/null && proc_pid aap_service >/dev/null && first_pid bds >/dev/null &&
+        on_bus com.jci.aapa && on_bus com.jci.bds
+}
+services_settled() {
+    [ "$FAST" = 1 ] || return 0
+    while [ "$(up_now)" -lt "$FAST_RESTART" ]; do sleep 1; done
+    if [ "$(proc_pid "$AAPA")" != "$AAPA_PID" ] || [ "$(proc_pid aap_service)" != "$SVC_PID" ] || [ "$(first_pid bds)" != "$BDS_PID" ]; then
+        kv fast_start unsettled
+        while [ "$(up_now)" -lt "$UPTIME_MIN" ]; do sleep 1; done
+        AAPA_PID=$(proc_pid "$AAPA") && SVC_PID=$(proc_pid aap_service) && BDS_PID=$(first_pid bds) ||
+            fail services-not-ready "The car's Android Auto services are not ready."
+    else kv fast_start yes
+    fi
+    kv restart_at_s "$(cap999 "$(up_now)")"
+}
 wait_boot() {
     local deadline now
+    if [ "$FAST" = 1 ]; then
+        while [ "$(up_now)" -lt "$UPTIME_MIN" ]; do
+            [ "$(up_now)" -lt "$FAST_MIN" ] || ! services_up || return 0
+            sleep 1
+        done
+    fi
     deadline=$(($(date +%s) + UPTIME_TIMEOUT))
     popup "Waiting for the car to finish starting up.\nWireless Android Auto continues by itself..."
     while [ "$(date +%s)" -lt "$deadline" ]; do
@@ -4089,6 +4155,8 @@ usbwifi_up() {
     [ -n "$name" ] || fail usbwifi-no-dongle "No Wi-Fi dongle appeared.\nPlug the stick back in to save the results."
     IF=$name
     UW_UP=1
+    IGN_ON=$(ign_read)
+    kv ignition_start "${IGN_ON:-none}"
     kv usbwifi_if "$IF"
     mark usbwifi-dongle
     popup "Wi-Fi dongle found. Leave it plugged in.\nStarting the Wi-Fi network..."
@@ -4146,6 +4214,7 @@ cleanup() {
     coex_late_restore
     aap_timeouts_restore
     aac_hook_restore
+    ignition_wait
     if ! recover_stock; then
         status_code=1
         RESULT=recovery-failed
@@ -4732,6 +4801,7 @@ kv fw_stats_pre "$FWSTAT_ST"
 : > "$WORK/fwstat-armed"
 cca_set
 [ "$MODE" = throughput ] && run_throughput
+services_settled
 aap_timeouts_apply
 shim_up wireless
 # After shim_up: its attr_mount sets AA_MEDIA. aap_service keeps its PID

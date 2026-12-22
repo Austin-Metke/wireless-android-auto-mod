@@ -50,7 +50,7 @@ use in the United States.
 ## Use
 
 Start the car with the dongle plugged in and the phone's Bluetooth and Wi-Fi on.
-Android Auto appears two to three minutes later. Bluetooth may drop for a moment while
+Android Auto appears about one and a half to two minutes later. Bluetooth may drop for a moment while
 the mod starts.
 
 - **To skip it for a drive:** unplug the dongle before you start the car.
@@ -89,7 +89,7 @@ selling the car. A factory reset may not remove the mod.
 | No dialog | Files must be at the top of the stick, `.up` file included. Remove other USB storage. |
 | "Requires firmware..." | Your version is not supported. |
 | "settings.txt line N not understood" | Fix that line. The default was used. |
-| Android Auto does not appear | Wait three minutes. Check that the dongle is pushed in and has a supported chip, and that the phone's Bluetooth and Wi-Fi are on. |
+| Android Auto does not appear | Wait three minutes: after a failed start the mod waits longer. Check that the dongle is pushed in and has a supported chip, and that the phone's Bluetooth and Wi-Fi are on. |
 | It still does not appear | The mod may have turned itself off. Choose **INSTALL** again. |
 | The connection is unstable | Set `wifi_band = 2.4`. |
 | The session ended after the dongle came loose | Push the dongle in firmly and restart the car. |
