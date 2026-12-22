@@ -992,7 +992,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
       assert.equal(read(path.join(root, 'jci/scripts/stage_gap2.sh')), '#!/bin/sh\n\n', `${mode}: original startup file`);
       return path.join(usb, 'WAA-LOGS-1/runs');
     };
-    const rEnv = { STEP5C_MENU: 'install', WAA_MENU_SECS: '0', WAA_TICK: '1', WAA_GOOD_SECS: '0', WAA_GONE_SECS: '2' };
+    const rEnv = { WAA_FREE_KB: '500000', STEP5C_MENU: 'install', WAA_MENU_SECS: '0', WAA_TICK: '1', WAA_GOOD_SECS: '0', WAA_GONE_SECS: '2' };
     r = await runCase('usbwifi-resident', { testCase: 'success', runDir: '1', restartsAapa: 4, restartsBds: 4, env: rEnv,
       usbWifi: { settings: 'touch = driving\nlogs = on\n', resident: resident(async c => {
         for (const n of [1, 2]) {

@@ -27,7 +27,7 @@ uptime_s() { local u rest; read -r u rest < "$R/proc/uptime"; echo "${u%%.*}"; }
 # Logs never fill the car's storage: none are written with less than 50 MB
 # free (or when that cannot be read), and this mod's old ones are then removed.
 free_kb() { local v=${WAA_FREE_KB:-}; [ -n "$v" ] || v=$(df -kP "$1" 2>/dev/null | awk 'NR > 1 { v = $4 } END { print v }'); case "$v" in ''|*[!0-9]*) v=0 ;; esac; echo "$v"; }
-room() { [ "$(free_kb "$D")" -ge 51200 ]; }
+room() { [ "$(free_kb "$R/tmp/mnt/data_persist")" -ge 51200 ]; }
 ROOM=1
 room || { ROOM=0; rm -rf "$D/runs" "$D/logs" "$D/boot.log"; }
 LOGS=off
