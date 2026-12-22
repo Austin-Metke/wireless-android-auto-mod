@@ -345,7 +345,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
   run = runHost('passthrough', path.join(arm, 'fake-record.so'));
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.equal(run.stdout, 'passthrough wifi=0 swapped=0 updates=0\n');
-  assert.match(run.log, /^shim=1\.2\.0\nload=ok\nwireless=disabled\ncreate_session=0\nattr_path=stock\n$/);
+  assert.match(run.log, /^shim=1\.3\.0\nload=ok\nwireless=disabled\ncreate_session=0\nattr_path=stock\n$/);
   ok('ARM shim: without wireless.conf the callback table passes through unswapped');
 
   const wirelessConf = 'ssid=AA-test\npsk=synthetic-passphrase\nbssid=02:00:00:00:00:01\nif=lo\nip=127.0.0.1\n';
@@ -617,7 +617,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     // Static CPU sources for the hold-bracket snapshots: unchanging, so the
     // hold deltas are 0 and the guards are what get exercised. aap_service
     // is pid 3396 (utime 50, stime 30).
-    if (usbWifi?.resident) { fs.mkdirSync(path.join(root, 'jci/scripts'), { recursive: true }); fs.writeFileSync(path.join(root, 'jci/scripts/stage_gap2.sh'), '#!/bin/sh\n\n', { mode: 0o755 }); }
+    if (usbWifi?.resident) { for (const d of ['jci/scripts', 'tmp/mnt/data_persist']) fs.mkdirSync(path.join(root, d), { recursive: true }); fs.writeFileSync(path.join(root, 'jci/scripts/stage_gap2.sh'), '#!/bin/sh\n\n', { mode: 0o755 }); }
     if (usbWifi?.settings) {
       // settings.txt turns on FPS-30 and may lift the touch lockout.
       fs.mkdirSync(path.join(root, 'etc'), { recursive: true });
@@ -972,6 +972,8 @@ unsigned waa_t_start(unsigned h, unsigned si) {
       assert.match(read(path.join(root, 'jci/scripts/stage_gap2.sh')), /Wireless Android Auto Mod/);
       fs.renameSync(usb, path.join(dir, 'stick-away'));
       const plug = () => {
+        // The fake phone connects once; each new dongle session gets it again.
+        for (const f of ['shim-state.done', 'handshake.done']) fs.rmSync(path.join(dir, f), { force: true });
         const drv = path.join(root, 'sys/bus/usb/drivers/rtl8821au'), net = path.join(root, 'sys/class/net/wlan1');
         for (const d of [drv, path.join(net, 'device'), path.join(net, 'statistics'), sys]) fs.mkdirSync(d, { recursive: true });
         for (const k of ['tx_packets', 'rx_packets', 'tx_dropped', 'tx_errors']) fs.writeFileSync(path.join(net, 'statistics', k), '0\n');
@@ -994,7 +996,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     r = await runCase('usbwifi-resident', { testCase: 'success', runDir: '1', restartsAapa: 4, restartsBds: 4, env: rEnv,
       usbWifi: { settings: 'touch = driving\n', resident: resident(async c => {
         for (const n of [1, 2]) {
-          c.plug(); await c.until(() => c.marks().includes(' viewing-start\n'), `session ${n}`);
+          c.plug(); await c.until(() => c.marks().includes(' touch-lockout-lifted\n'), `session ${n}`);
           assert.equal(lvdsWord('usbwifi-resident'), 0, 'touch lockout lifted while Android Auto is on');
           await c.until(() => !fs.existsSync(`${c.D}/attempt`), 'a good start');
           c.unplug(); await c.until(() => c.ends().length === n, `end ${n}`);

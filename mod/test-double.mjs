@@ -351,7 +351,7 @@ if (cmd === 'jci-dialog') {
     '260.800000: Data frame from not associated STA 02:00:00:00:00:04',
     'no timestamp: AP-STA-CONNECTED 02:00:00:00:00:02',
   ].join('\n') + '\n');
-  process.on('SIGTERM', () => process.exit(0));
+  process.on('SIGTERM', () => { const t = state(); t.hostapd = false; save(t); process.exit(0); });
   setInterval(() => {}, 1000);
 } else if (cmd === 'hostapd_cli') {
   const joined = fs.existsSync(path.join(dir, 'handshake.done'));
