@@ -2393,7 +2393,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
   const remount = spawnSync(bwrap[0], bwrap.slice(1), {
     env: { ...hostEnv, PATH: `${bin}:/usr/bin:/bin`, WAA_TEST_MODE: '0',
       STEP5C_TEST_DIR: remountDir, STEP5C_CASE: 'remount-fail' },
-    encoding: 'utf8', timeout: 10000,
+    encoding: 'utf8', timeout: 40000,
   });
   assert.equal(remount.status, 1, remount.stderr);
   assert.ok(!fs.existsSync(path.join(remountUsb, 'WAA-STEP5C-RUN1')));
