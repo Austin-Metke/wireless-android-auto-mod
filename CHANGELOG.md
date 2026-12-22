@@ -9,6 +9,8 @@
   crashes.
 - **SAVE LOGS** copies the logs from the car to the stick. **RUN ONCE** starts the
   mod without installing it.
+- `logs = on` keeps detailed logs of the last three sessions. No log is written when
+  the car has less than 50 MB free.
 - With `touch = driving`, Mazda's touch lockout is only lifted while Android Auto is
   connected.
 

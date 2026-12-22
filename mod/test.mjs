@@ -994,7 +994,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     };
     const rEnv = { STEP5C_MENU: 'install', WAA_MENU_SECS: '0', WAA_TICK: '1', WAA_GOOD_SECS: '0', WAA_GONE_SECS: '2' };
     r = await runCase('usbwifi-resident', { testCase: 'success', runDir: '1', restartsAapa: 4, restartsBds: 4, env: rEnv,
-      usbWifi: { settings: 'touch = driving\n', resident: resident(async c => {
+      usbWifi: { settings: 'touch = driving\nlogs = on\n', resident: resident(async c => {
         for (const n of [1, 2]) {
           c.plug(); await c.until(() => c.marks().includes(' touch-lockout-lifted\n'), `session ${n}`);
           assert.equal(lvdsWord('usbwifi-resident'), 0, 'touch lockout lifted while Android Auto is on');
@@ -1009,7 +1009,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     ok('Permanent install: menu install, two stick-free sessions in one boot, logs, uninstall restores the startup file');
     // No phone for longer than the stick's limit: it keeps waiting, quietly.
     r = await runCase('usbwifi-resident-wait', { testCase: 'no-handshake', runDir: '1', expected: 'no-handshake', env: rEnv,
-      usbWifi: { settings: 'touch = off\n', resident: resident(async c => {
+      usbWifi: { settings: 'touch = off\nlogs = on\n', resident: resident(async c => {
         c.plug(); await c.until(() => c.marks().includes(' bds-ready\n'), 'ready'); await pause(12000);
         assert.ok(!c.marks().includes('cleanup-start'), 'still waiting after the stick limit');
         c.unplug(); await c.until(() => c.ends().length === 1, 'end');

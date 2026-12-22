@@ -27,7 +27,7 @@ function car({ patch = 'A', ver = 'NA_74.00.324', id = ID, hook = STOCK } = {}) 
   const r = path.join(base, `car${n++}`), D = path.join(r, 'tmp/mnt/data_persist/waa'), kids = [];
   const w = (f, s) => { fs.mkdirSync(path.dirname(path.join(r, f)), { recursive: true }); fs.writeFileSync(path.join(r, f), s); };
   const stick = path.join(r, 'stick');
-  fs.cpSync(payload, stick, { recursive: true });
+  fs.cpSync(payload, stick, { recursive: true }); fs.writeFileSync(path.join(stick, 'settings.txt'), 'Logs = ON # keep\r\n');
   for (const f of ['WAA-CHANNEL-11', 'WAA-SSH.pub', 'WAA-HOTSPOT.cred', 'movie.mp4']) fs.writeFileSync(path.join(stick, f), 'x');
   fs.writeFileSync(path.join(stick, 'WAA-STEP3.cred'), 'ssid=AA-test00\npsk=not-a-real-key-000\n');
   w('jci/version.ini', `JCI_SW_VER="${ver}"\r\nJCI_SW_VER_PATCH="${patch}"\r\n`);
@@ -40,7 +40,7 @@ function car({ patch = 'A', ver = 'NA_74.00.324', id = ID, hook = STOCK } = {}) 
     kids.push(k); let out = ''; k.stdout.on('data', d => { out += d; }); k.stderr.on('data', () => {});
     k.on('close', code => done({ code, out: out.trim().split('\n').at(-1) }));
   });
-  const c = { r, D, stick, w, sh,
+  const c = { r, D, stick, w, sh, env,
     plug: (i = id) => { const [v, p] = i.split(':'); w('sys/bus/usb/devices/1-1/idVendor', `${v}\n`); w('sys/bus/usb/devices/1-1/idProduct', `${p}\n`); },
     unplug: () => fs.rmSync(path.join(r, 'sys/bus/usb/devices/1-1'), { recursive: true, force: true }),
     hook: () => fs.readFileSync(path.join(r, 'jci/scripts/stage_gap2.sh'), 'utf8'),
@@ -124,6 +124,18 @@ const T = {
   },
   async 'a left-over session log is kept, newest first'(k) {
     const c = k(await ready()); for (const t of ['one', 'two']) { c.w('tmp/mnt/data_persist/waa-crash/last.txt', t); c.boot(); await until(() => c.has('logs/session-1.txt') && fs.readFileSync(`${c.D}/logs/session-1.txt`, 'utf8') === t, t); } assert.equal(fs.readFileSync(`${c.D}/logs/session-2.txt`, 'utf8'), 'one');
+  },
+  async 'low storage: no install, no logs, old logs removed, the mod still runs'(k) {
+    let c = k(car()); assert.match((await c.install({ WAA_FREE_KB: '60000' })).out, /60 MB/); assert.equal(c.hook(), STOCK); assert.ok(!fs.existsSync(c.D));
+    c = k(await ready()); c.env.WAA_FREE_KB = '50000'; fs.mkdirSync(`${c.D}/runs/1`, { recursive: true }); fs.mkdirSync(`${c.D}/logs`); fs.writeFileSync(`${c.D}/boot.log`, 'x\n'); c.plug(); c.boot();
+    await until(() => c.starts() === 1 && !c.has('attempt'), 'running'); c.unplug(); await until(() => !fs.existsSync(path.join(c.r, 'tmp/waa-usb')), 'ended');
+    for (const f of ['runs', 'logs', 'boot.log']) assert.ok(!c.has(f), f);
+  },
+  async 'logs = off keeps no session folder; big logs are cut'(k) {
+    let c = k(await ready()); fs.writeFileSync(`${c.D}/payload/settings.txt`, 'logs = off\n'); c.plug(); c.boot(); await until(() => c.log().includes('running'), 'running'); c.unplug(); await until(() => c.log().includes('ended'), 'ended'); assert.ok(!c.has('runs'));
+    c = k(await ready()); c.plug(); c.boot(); await until(() => c.log().includes('running'), 'running');
+    for (let i = 0; i < 30; i++) fs.writeFileSync(path.join(c.r, `tmp/waa-usb/WAA-STEP5C-RUN1/f${i}.txt`), Buffer.alloc(300000, 65));
+    c.unplug(); await until(() => c.log().includes('ended'), 'ended'); const s = fs.readdirSync(`${c.D}/runs/1`).map(f => fs.statSync(`${c.D}/runs/1/${f}`).size); assert.ok(Math.max(...s) <= 131072 && s.reduce((a, b) => a + b) <= 2097152, String(s.length));
   },
   async 'the boot hook returns at once'(k) {
     const c = k(car()), t = Date.now(); assert.equal((await c.sh([path.join(payload, 'stage_gap2.hooked.sh')])).code, 0); assert.ok(Date.now() - t < 2500);

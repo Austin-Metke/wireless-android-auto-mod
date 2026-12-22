@@ -17,3 +17,7 @@ ethernet_ssh = off
 # happened: off or on. It is deleted when a session ends normally, and moved
 # to the stick (CRASH-1.txt) at the next start after a reboot.
 crash_log = off
+
+# Keep detailed logs of the last three sessions on the car: off or on.
+# At most 6 MB. SAVE LOGS copies them to the stick.
+logs = off

@@ -13,6 +13,7 @@ WD="$R/sys/class/gpio/Watchdog Disable/value"
 STOCK=2ec71fc955d0107a6e90d1ab4e6f00c9438b56d3e621ef018d57c8ef07bfae7f
 MARK='# Wireless Android Auto Mod: starts in the background and never blocks boot.'
 sha() { openssl dgst -sha256 "$1" 2>/dev/null | sed 's/.* //'; }
+free_kb() { local v=${WAA_FREE_KB:-}; [ -n "$v" ] || v=$(df -kP "$1" 2>/dev/null | awk 'NR > 1 { v = $4 } END { print v }'); case "$v" in ''|*[!0-9]*) v=0 ;; esac; echo "$v"; }
 die() { echo "$1"; exit 1; }
 # "ours" is a hook of this mod, this version's or an older one's.
 hook_state() {
@@ -63,6 +64,7 @@ install)
     [ -d "$R/tmp/mnt/data_persist" ] || die "The car's data partition was not found."
     [ -s "$P/WAA-STEP3.cred" ] && [ -f "$P/settings.txt" ] || die "settings.txt or the Wi-Fi name file is missing."
     rm -rf "$N"
+    [ "$(free_kb "$R/tmp/mnt/data_persist")" -ge 61440 ] || die "The car needs 60 MB of free storage for this."
     ( umask 077; mkdir -p "$N/payload" ) || die "The car's data partition is full or read-only."
     # Only the mod's own files, the settings and the Wi-Fi name and password:
     # no developer switches, SSH keys or anything else from the stick.

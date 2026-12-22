@@ -108,6 +108,7 @@ settings_read() {
             touch=off|touch=parked|touch=driving) SET_TOUCH=$val ;;
             ethernet_ssh=off|ethernet_ssh=on) SET_ETH=$val ;;
             crash_log=off|crash_log=on) SET_CRASH=$val ;;
+            logs=off|logs=on) ;; # read by boot.sh
             *) SET_BAD="${SET_BAD:+$SET_BAD, }$n"
                 case "$key" in wifi_band) SET_BAND=5 ;; touch) SET_TOUCH=off ;; ethernet_ssh) SET_ETH=off ;; crash_log) SET_CRASH=off ;; esac ;;
         esac
@@ -536,8 +537,13 @@ crash_write() {
         mv "$CRASH_DIR/last.new" "$CRASH_DIR/last.txt" && sync
 }
 crash_log_start() {
+    local n
     [ "$SET_CRASH" = on ] && [ "$USBWIFI" = 1 ] || return 0
     [ -d "${CRASH_DIR%/*}" ] && mkdir -p "$CRASH_DIR" 2>/dev/null || { kv crash_log no-storage; return 0; }
+    # Never on nearly full storage: 50 MB must stay free.
+    n=${WAA_FREE_KB:-$(df -kP "${CRASH_DIR%/*}" 2>/dev/null | awk 'NR > 1 { v = $4 } END { print v }')}
+    case "$n" in ''|*[!0-9]*) n=0 ;; esac
+    [ "$n" -ge 51200 ] || { kv crash_log storage-low; rmdir "$CRASH_DIR" 2>/dev/null; return 0; }
     kv crash_log on
     : > "$WORK/crash.trail"
     # Its own process: slow storage must not hold up the session loop.

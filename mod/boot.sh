@@ -24,7 +24,15 @@ export LC_ALL
 # One supervisor per boot (/tmp is empty after a restart).
 mkdir "$R/tmp/waa-boot.lock" 2>/dev/null || exit 0
 uptime_s() { local u rest; read -r u rest < "$R/proc/uptime"; echo "${u%%.*}"; }
-say() { printf '%s %s\n' "$(uptime_s)" "$1" >> "$D/boot.log"; }
+# Logs never fill the car's storage: none are written with less than 50 MB
+# free (or when that cannot be read), and this mod's old ones are then removed.
+free_kb() { local v=${WAA_FREE_KB:-}; [ -n "$v" ] || v=$(df -kP "$1" 2>/dev/null | awk 'NR > 1 { v = $4 } END { print v }'); case "$v" in ''|*[!0-9]*) v=0 ;; esac; echo "$v"; }
+room() { [ "$(free_kb "$D")" -ge 51200 ]; }
+ROOM=1
+room || { ROOM=0; rm -rf "$D/runs" "$D/logs" "$D/boot.log"; }
+LOGS=off
+[ "$(tr 'A-Z' 'a-z' < "$P/settings.txt" 2>/dev/null | sed 's/#.*//' | tr -d ' \t\r"' | grep '^logs=' | tail -n 1)" != logs=on ] || LOGS=on
+say() { [ "$ROOM" = 1 ] || return 0; printf '%s %s\n' "$(uptime_s)" "$1" >> "$D/boot.log"; }
 stop() { say "stop: $1"; sync; exit 0; }
 num() { local v=; read -r v < "$1" 2>/dev/null; case "$v" in ''|*[!0-9]*) v=0 ;; esac; echo "$v"; }
 sha() { openssl dgst -sha256 "$1" 2>/dev/null | sed 's/.* //'; }
@@ -45,7 +53,8 @@ fi
 say "boot, clock $(cat "$R"/sys/class/rtc/rtc*/since_epoch 2>/dev/null | head -n 1), flag $(head -c 1 "$R/tmp/mnt/data/unexpectedshutdownflag" 2>/dev/null)"
 # A session log that is still here ended with the power going off or a crash.
 # Keep the newest five; SAVE LOGS copies them to the stick.
-if [ -s "$CRASH/last.txt" ]; then
+if [ "$ROOM" = 0 ]; then rm -rf "$CRASH"
+elif [ -s "$CRASH/last.txt" ]; then
     mkdir -p "$D/logs"
     for i in 4 3 2 1; do [ ! -f "$D/logs/session-$i.txt" ] || mv "$D/logs/session-$i.txt" "$D/logs/session-$((i + 1)).txt"; done
     mv "$CRASH/last.txt" "$D/logs/session-1.txt"
@@ -101,10 +110,11 @@ payload_ok() {
         [ "$(sha "$f")" = "$h" ] || exit 1
     done < PAYLOAD.SHA256 )
 }
-# The newest three run folders of sessions that ended with the car still on.
+# "logs = on": the newest three run folders of sessions that ended with the car
+# still on. At most 128 KB a file and 2 MB a folder.
 save_run() {
     local d f
-    current || return 0
+    [ "$LOGS" = on ] && current && room || return 0
     mkdir -p "$D/runs" || return 0
     rm -rf "$D/runs/3"
     [ ! -d "$D/runs/2" ] || mv "$D/runs/2" "$D/runs/3"
@@ -114,7 +124,8 @@ save_run() {
         [ -d "$d" ] || continue
         for f in "$d"/*; do
             [ -f "$f" ] || continue
-            tail -c 262144 "$f" > "$D/runs/1/${f##*/}"
+            [ "$(du -sk "$D/runs/1" | cut -f1)" -lt 1920 ] || break
+            tail -c 131072 "$f" > "$D/runs/1/${f##*/}"
         done
     done
     sync

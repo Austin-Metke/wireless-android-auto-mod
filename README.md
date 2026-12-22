@@ -38,6 +38,7 @@ use in the United States.
 | `wifi_band` | `5` or `2.4` | `5` |
 | `touch` | `off`, `parked`, `driving` | `off` |
 | `ethernet_ssh` | `off`, `on` (troubleshooting, **RUN ONCE** only) | `off` |
+| `logs` | `off`, `on` (last three sessions, at most 6 MB) | `off` |
 | `crash_log` | `off`, `on` (see [Problems](#problems)) | `off` |
 
 4. Park, start the car and wait two minutes. Keep the car on until the install is done.
@@ -95,6 +96,7 @@ selling the car. A factory reset may not remove the mod.
 | Music stays silent after a Gemini question | Restart the car. |
 | The head unit restarts during a session | Set `crash_log = on`. If it happens again, choose **SAVE LOGS** and attach the newest file in `logs` to an issue. |
 
+The mod keeps logs small and writes none when the car has less than 50 MB free.
 To copy the logs to the stick, insert it and choose **SAVE LOGS**. Read them before you
 share them.
 **Never share the `.cred` files:** they hold your Wi-Fi names and passwords.
