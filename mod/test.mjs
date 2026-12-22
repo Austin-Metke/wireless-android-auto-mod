@@ -456,6 +456,8 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     fs.mkdirSync(dir);
     fs.mkdirSync(path.dirname(usb), { recursive: true });
     fs.cpSync(path.join(work, 'package/usb'), usb, { recursive: true });
+    // Only cases that name settings use the file; the rest use empty files.
+    fs.rmSync(path.join(usb, 'settings.txt'), { force: true });
     // The real ARM binary is tested above. Double it here to isolate shell orchestration.
     fs.copyFileSync(path.join(here, 'test-double.mjs'), path.join(usb, 'waa-handshake'));
     fs.chmodSync(path.join(usb, 'waa-handshake'), 0o755);

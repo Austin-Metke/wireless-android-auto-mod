@@ -30,6 +30,7 @@ WAA_USBWIFI_KO=/path/8821au.ko node mod/build.mjs launcher ROOTFS OUT
 Also needs `qemu-arm-static` and bubblewrap.
 
 ```sh
+export WAA_USBWIFI_KO=/path/8821au.ko              # the tests need it too
 node mod/test.mjs ROOTFS launcher --usbwifi-only   # dongle runs, start to finish
 node mod/test.mjs ROOTFS launcher                  # everything; over an hour
 for t in hold settings touch touch-lockout crash-log dialog-text; do node mod/test-$t.mjs ROOTFS; done
