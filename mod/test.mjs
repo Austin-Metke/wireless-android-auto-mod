@@ -337,7 +337,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
   run = runHost('passthrough', path.join(arm, 'fake-record.so'));
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.equal(run.stdout, 'passthrough wifi=0 swapped=0 updates=0\n');
-  assert.match(run.log, /^shim=1\.3\.0\nload=ok\nwireless=disabled\ncreate_session=0\nattr_path=stock\n$/);
+  assert.match(run.log, /^shim=1\.3\.1\nload=ok\nwireless=disabled\ncreate_session=0\nattr_path=stock\n$/);
   ok('ARM shim: without wireless.conf the callback table passes through unswapped');
 
   const wirelessConf = 'ssid=AA-test\npsk=synthetic-passphrase\nbssid=02:00:00:00:00:01\nif=lo\nip=127.0.0.1\n';

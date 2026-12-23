@@ -982,10 +982,10 @@ verify_payload() {
         [ "$rel" = aawl-shim.so ] && SHIM_SHA256=$expected
         count=$((count + 1))
     done < "$USB/PAYLOAD.SHA256"
-    # 20 with the dongle driver, which WAA-USB-WIFI requires, and the
+    # 18 with the dongle driver, which WAA-USB-WIFI requires, and the
     # permanent install's four files.
-    case "$seen" in *'|8821au.ko|'*) [ "$count" = 20 ] || return 1 ;;
-        *) [ "$count" = 15 ] && [ "$USBWIFI" = 0 ] || return 1 ;; esac
+    case "$seen" in *'|8821au.ko|'*) [ "$count" = 18 ] || return 1 ;;
+        *) [ "$count" = 13 ] && [ "$USBWIFI" = 0 ] || return 1 ;; esac
     [ -n "$SHIM_SHA256" ]
 }
 # Process name to PID via /proc/N/comm, using the shell's read (no fork per PID).
