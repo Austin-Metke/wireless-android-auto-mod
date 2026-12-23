@@ -3,8 +3,8 @@
 ## 1.4.0
 
 - Installed: starts as soon as the car's service manager reports that everything
-  is running, instead of at 80 seconds.
-- `voice_tail = on` keeps the audio channel open for about a second after a voice
+  is running, between 55 and 80 seconds after power-on, instead of always at 80.
+- New, off by default: `voice_tail = on` keeps the audio channel open for about a second after a voice
   reply or a direction, so that its last word is not cut off.
 
 ## 1.3.2

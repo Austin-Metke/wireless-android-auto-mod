@@ -82,7 +82,7 @@ SETTINGS="$USB/settings.txt"
 # unplugged or the car is switched off.
 RESIDENT=${WAA_RESIDENT:-0}
 RESIDENT_DIR="$WAA_ROOT/tmp/mnt/data_persist/waa"
-SETTINGS_ON=0 SET_BAND=5 SET_TOUCH=off SET_ETH=off SET_CRASH=off SET_TAIL=on SET_BAD=
+SETTINGS_ON=0 SET_BAND=5 SET_TOUCH=off SET_ETH=off SET_CRASH=off SET_TAIL=off SET_BAD=
 settings_read() {
     local line key val n=0 tab cr
     [ -f "$SETTINGS" ] && [ ! -L "$SETTINGS" ] || return 0
@@ -2464,10 +2464,12 @@ flush_diag() {
 # any start that went wrong: then the 120 s wait applies again.
 FAST_MIN=${WAA_FAST_MIN:-60}
 FAST_RESTART=${WAA_FAST_RESTART:-80}
+FAST_FLOOR=${WAA_FAST_FLOOR:-55}
 [ "$RESIDENT" = 1 ] && [ "${WAA_SLOW_START:-0}" = 0 ] && FAST=1 || FAST=0
 # 1.4.0: the service manager (sm -e) writes each of its commands to this file at
 # once. This one appears only when no service of the car is still starting, which
-# is what the restart at 49 s ran into. Seen in Mazda's binary, not yet in a run.
+# is what the restart at 49 s ran into. Seen in Mazda's binary, not yet in a run:
+# so never before FAST_FLOOR, and without the signal at FAST_RESTART as in 1.3.2.
 SM_EVENTS="$WAA_ROOT/tmp/smevents.txt"
 sm_running() { grep -q SM_SERVER_CMD_RUNNING "$SM_EVENTS" 2>/dev/null; }
 up_now() { local u rest; read -r u rest < "$WAA_ROOT/proc/uptime"; echo "${u%%.*}"; }
@@ -2478,10 +2480,11 @@ services_up() {
 services_settled() {
     [ "$FAST" = 1 ] || return 0
     while :; do
-        if sm_running; then kv start_signal sm-running; sleep 3; break; fi
-        if [ "$(up_now)" -ge "$FAST_RESTART" ] && [ ! -f "$SM_EVENTS" ]; then kv start_signal no-file; break; fi
-        # Still starting: the old limit decides.
-        if [ "$(up_now)" -ge "$UPTIME_MIN" ]; then kv start_signal late; break; fi
+        if [ "$(up_now)" -ge "$FAST_FLOOR" ] && sm_running; then kv start_signal sm-running; break; fi
+        if [ "$(up_now)" -ge "$FAST_RESTART" ]; then
+            [ -f "$SM_EVENTS" ] && kv start_signal none || kv start_signal no-file
+            break
+        fi
         sleep 1
     done
     if [ "$(proc_pid "$AAPA")" != "$AAPA_PID" ] || [ "$(proc_pid aap_service)" != "$SVC_PID" ] || [ "$(first_pid bds)" != "$BDS_PID" ]; then

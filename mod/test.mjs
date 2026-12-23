@@ -284,24 +284,24 @@ unsigned waa_t_start(unsigned h, unsigned si) {
   let run = runHost('fake', path.join(arm, 'fake.so'));
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.equal(run.stdout, `fake checked=${names.length} failures=0\n`);
-  assert.equal(run.log, `shim=1.3.2\nload=ok\nwireless=disabled\ncreate_session=${createWant}\nattr_path=stock\n${sfsSweep}\nsetattr=before-create\ncert_time=before-start\n${startSweep}\n`);
+  assert.equal(run.log, `shim=1.4.0\nload=ok\nwireless=disabled\ncreate_session=${createWant}\nattr_path=stock\n${sfsSweep}\nsetattr=before-create\ncert_time=before-start\n${startSweep}\n`);
   ok('ARM shim: all 236 exports forward; create forces wifiInfo NULL and gates on wireless.conf; cert-time and stream-focus sweep noted');
 
   run = runHost('missing', null);
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.equal(run.stdout, 'missing returns=-1\n');
-  assert.equal(run.log, 'shim=1.3.2\nload=dlopen-failed\nwireless=disabled\ncreate_session=-1\nattr_path=stock\njstart=-1\n');
+  assert.equal(run.log, 'shim=1.4.0\nload=dlopen-failed\nwireless=disabled\ncreate_session=-1\nattr_path=stock\njstart=-1\n');
   ok('ARM shim: no stock copy means -1 from every call, never a crash');
 
   run = runHost('load', path.join(arm, 'fake-partial.so'));
   assert.equal(run.status, 0, run.stdout + run.stderr);
-  assert.equal(run.log, 'shim=1.3.2\nload=missing-1\n');
+  assert.equal(run.log, 'shim=1.4.0\nload=missing-1\n');
   ok('ARM shim: a stock copy lacking a symbol is reported as missing-1');
 
   run = runHost('real', stockLib);
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.equal(run.stdout, 'real length=8\n');
-  assert.equal(run.log, 'shim=1.3.2\nload=ok\n');
+  assert.equal(run.log, 'shim=1.4.0\nload=ok\n');
   ok('ARM shim: the stock 324A library loads behind it and stock code answers through it');
 
   // ---- Regression: the car-run-1 reset ----
@@ -333,7 +333,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
   });
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.equal(run.stdout, 'dlopen-ok\n');
-  assert.equal(fs.readFileSync(path.join(aawl, 'status'), 'utf8'), 'shim=1.3.2\nload=ok\n');
+  assert.equal(fs.readFileSync(path.join(aawl, 'status'), 'utf8'), 'shim=1.4.0\nload=ok\n');
   ok('ARM shim: the real jciAAPA plugin loads through it under dlopen(RTLD_NOW) like sm_svclauncher');
 
   run = runHost('passthrough', path.join(arm, 'fake-record.so'));
@@ -361,7 +361,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
   run = runHost('wireless', path.join(arm, 'fake-record.so'), wirelessConf, 60000);
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.equal(run.stdout, 'wireless ok update=2 start=2 swallowed=2 forwarded=6 hooks=4 cert=2 drops=3 sfs=3 errs=6\n');
-  for (const line of ['shim=1.3.2', 'load=ok', 'attr=stock', 'wireless=enabled', 'create_session=0',
+  for (const line of ['shim=1.4.0', 'load=ok', 'attr=stock', 'wireless=enabled', 'create_session=0',
     'update_info=0', 'tcp_conn', 'start_session=0', 'session=768', 'session=770', 'session=771',
     'video_proj=no-map',
     'stream_req', 'projection', 'audio_state', 'cert_time=self', 'clock=set',
@@ -891,9 +891,14 @@ unsigned waa_t_start(unsigned h, unsigned si) {
       assert.ok(!fs.readdirSync(caseFile(m, 'root/tmp/mnt/sda1')).some(n => n.endsWith('.part')), `${m}: no partial copies`);
     };
 
+    const lvdsWord = m => fs.readFileSync(caseFile(m, 'root/proc/3390/mem')).readUInt32LE(0x584cc);
+    // WAA_TEST_PART=a|b|c|d runs one part, so that the parts can run side by side.
+    const part = p => !process.env.WAA_TEST_PART || process.env.WAA_TEST_PART === p;
+    let r;
+    if (part('a')) {
     // The full flow on 5 GHz: stage, swap, run, stick back, saved. Run
     // numbering continues above the stick's highest folder (RUN12).
-    let r = await runCase('usbwifi', { testCase: 'success', usbWifi: {}, runs: [5, 12], runDir: 'WAA-STEP5C-RUN13' });
+    r = await runCase('usbwifi', { testCase: 'success', usbWifi: {}, runs: [5, 12], runDir: 'WAA-STEP5C-RUN13' });
     has(r, ['usb_wifi=on', 'usb_wifi_staged=yes', 'mode=wireless', 'usbwifi_params=set', 'usbwifi_module=loaded',
       'usbwifi_stick_left_s=[0-9]+', 'usbwifi_found_s=[0-9]+', 'usbwifi_if=wlan1', 'ap_band=5', 'ap_channel_force=none',
       'ap_bss=enabled', 'ap_channel=36', 'usbwifi_down=ok', 'result=complete', 'recovery=restored'], 'usbwifi');
@@ -931,8 +936,9 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     has(r, ['ap_band=24', 'ap_channel_force=11', 'ap_channel=11', 'result=complete'], 'usbwifi-ch11');
     ok('USB Wi-Fi: WAA-CHANNEL-11 (on the user stick) forces 2.4 GHz channel 11');
 
+    }
+    if (part('b')) {
     // 1.1.3: settings.txt alone (no WAA-USB-WIFI file) stages, runs and saves.
-    const lvdsWord = m => fs.readFileSync(caseFile(m, 'root/proc/3390/mem')).readUInt32LE(0x584cc);
     r = await runCase('usbwifi-settings', { testCase: 'success', usbWifi: { settings: 'wifi_band = 5\r\ntouch = driving\r\n' }, channels: ['11'] });
     has(r, ['usb_wifi_staged=yes', 'settings=band:5,touch:driving,eth:off,crash:off', 'ap_band=5', 'ap_channel=36', 'fps30=on', 'ap_dscp=off',
       'aap_timeouts=patched', 'aap_timeouts_restore=ok', 'aa_touch_driving=on', 'aa_touch=on', 'touch_lockout=lifted', 'touch_lockout_restore=ok', 'result=complete', 'recovery=restored'], 'usbwifi-settings');
@@ -947,6 +953,8 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     savedOk('usbwifi-settings-24');
     ok('USB Wi-Fi: settings.txt 2.4 GHz with parked touch leaves the lockout alone');
 
+    }
+    if (part('c')) {
     // 1.3.0: INSTALL from the menu, then boots without the stick. The real
     // boot.sh and session script; two dongle cycles in one boot.
     const resident = act => async ({ dir, root, usb, shEnv, mode }) => {
@@ -1001,6 +1009,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
       usbWifi: { settings: 'touch = off\nlogs = on\n', resident: resident(async c => {
         const ign = v => fs.writeFileSync(path.join(c.root, 'sys/class/gpio/CAN_Ignition_Status/value'), `${v}\n`);
         const restarts = () => caseCmds('usbwifi-ignition').filter(x => /^restart-/.test(x.kind)).length;
+        fs.writeFileSync(path.join(c.root, 'tmp/smevents.txt'), 'SM_SERVER_CMD_RUNNING\n');
         const gpio = path.join(c.root, 'sys/class/gpio/Reverse'); fs.mkdirSync(gpio, { recursive: true }); fs.writeFileSync(path.join(gpio, 'value'), '1\n');
         c.plug(); await c.until(() => c.marks().includes(' viewing-start\n'), 'session 1');
         const before = restarts(); assert.equal(before, 2);
@@ -1020,7 +1029,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
         if (was) fs.writeFileSync(word, was); else fs.rmSync(word);
         c.unplug(); await c.until(() => c.ends().length === 1, 'end'); assert.match(c.ends()[0], /dongle-out restored/);
       }) } });
-    has(r, ['fast_start=yes', 'ignition_start=1', 'aa_screen_leave=sent', 'dongle_returns=2', 'ignition_end=on', 'recovery=restored'], 'usbwifi-ignition');
+    has(r, ['fast_start=yes', 'start_signal=sm-running', 'ignition_start=1', 'aa_screen_leave=sent', 'dongle_returns=2', 'ignition_end=on', 'recovery=restored'], 'usbwifi-ignition');
     ok('Permanent install: car switched off and on again leaves the empty screen, restarts no service and brings the network back');
     // No phone for longer than the stick's limit: it keeps waiting, quietly.
     r = await runCase('usbwifi-resident-wait', { testCase: 'no-handshake', runDir: '1', expected: 'no-handshake', env: rEnv,
@@ -1032,6 +1041,8 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     has(r, ['done_ack=dongle-out', 'recovery=restored'], 'usbwifi-resident-wait');
     ok('Permanent install: waits for the phone without a time limit');
 
+    }
+    if (part('d')) {
     // The driver unplugs the dongle to stop: the hold ends, and the whole
     // restore and save work with the interface gone.
     r = await runCase('usbwifi-pulled', { testCase: 'success', usbWifi: { pullDongle: true }, env: { WAA_QUIET_HOLD_SECS: '60', WAA_GONE_SECS: '2', WAA_RETURN_SECS: '2' } });
@@ -1098,6 +1109,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     fs.rmdirSync(path.join(nrRoot, 'tmp/waa-step5c.lock'));
     ok('USB Wi-Fi: a stick inserted during a dongle run leaves it alone');
 
+    }
     if (usbwifiOnly) {
       console.log(`# ${checks} USB Wi-Fi checks passed; artifacts: ${work}`);
       process.exit(0);

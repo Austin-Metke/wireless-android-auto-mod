@@ -38,7 +38,7 @@ The dongle stays in the car's USB port
 | `touch` | `off`, `parked`, `driving` (see [Safety](#safety)) | `driving` |
 | `ethernet_ssh` | `off`, `on` (troubleshooting, see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#rescue-over-ssh)) | `off` |
 | `logs` | `off`, `on` (last three sessions, at most 6 MB) | `off` |
-| `voice_tail` | `on` (let voice replies finish), `off` | `on` |
+| `voice_tail` | `off`, `on` (let voice replies finish; experimental) | `off` |
 | `crash_log` | `off`, `on` (see [Problems](#problems)) | `off` |
 
 3. Park, start the car and wait two minutes. Keep the car on until the install is done.
