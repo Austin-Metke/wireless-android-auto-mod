@@ -35,7 +35,7 @@ use in the United States.
 | Setting | Values | Default |
 |---|---|---|
 | `wifi_band` | `5` or `2.4` | `5` |
-| `touch` | `off`, `parked`, `driving` | `off` |
+| `touch` | `off`, `parked`, `driving` (see [Safety](#safety)) | `driving` |
 | `ethernet_ssh` | `off`, `on` (troubleshooting, **RUN ONCE** only) | `off` |
 | `logs` | `off`, `on` (last three sessions, at most 6 MB) | `off` |
 | `crash_log` | `off`, `on` (see [Problems](#problems)) | `off` |
@@ -75,7 +75,8 @@ selling the car. A factory reset may not remove the mod.
 - It starts only if the firmware, its own files and the dongle all check out. After
   repeated failed starts it turns itself off.
 - `touch = driving` lifts Mazda's touch lockout for **the whole screen**, menus
-  included, while Android Auto is connected. It is off by default. Local law may restrict
+  included, while Android Auto is connected. **This is the default.** To keep the
+  lockout, set `touch = parked` or `off` before you install. Local law may restrict
   using a touchscreen while driving. That is your responsibility.
 - Wired Android Auto and USB media are unavailable while the dongle uses the port.
 - If anything looks wrong, park, unplug the dongle and restart the car. Without the
@@ -88,7 +89,7 @@ selling the car. A factory reset may not remove the mod.
 |---|---|
 | No dialog | Files must be at the top of the stick, `.up` file included. Remove other USB storage. |
 | "Requires firmware..." | Your version is not supported. |
-| "settings.txt line N not understood" | Fix that line. The default was used. |
+| "settings.txt line N not understood" | Fix that line. The default was used, except for `touch`, which stays off. |
 | Android Auto does not appear | Wait three minutes: after a failed start the mod waits longer. Check that the dongle is pushed in and has a supported chip, and that the phone's Bluetooth and Wi-Fi are on. |
 | It still does not appear | The mod may have turned itself off. Choose **INSTALL** again. |
 | The connection is unstable | Set `wifi_band = 2.4`. |

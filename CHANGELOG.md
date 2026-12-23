@@ -8,6 +8,8 @@
   can reconnect. The car's services are no longer restarted for that.
 - The crash log is kept until the car's services have been restored, so a forced
   reboot of the head unit no longer erases it.
+- `settings.txt` now comes with `touch = driving`. Set `parked` or `off` to keep
+  Mazda's touch lockout.
 - Removed the developer test that connected the car to the phone's hotspot.
 
 ## 1.3.0

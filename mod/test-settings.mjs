@@ -26,8 +26,10 @@ echo "| $SET_BAD"; WAA_ROOT=${d}; UW_DIR=${d}; UW_DIR_PATH=/none\n${find}usbwifi
 }
 const on = 'AAP-PING FPS-30 DSCP-OFF', ok = (t, want, files) => assert.equal(run(t, files), `${want}\nstick\n`, JSON.stringify(t));
 const shipped = fs.readFileSync(path.join(here, 'settings.txt'), 'utf8');
-ok(shipped, `USB-WIFI ${on} | `);
-ok(shipped.replace(/\n/g, '\r\n'), `USB-WIFI ${on} | `);
+ok(shipped, `USB-WIFI AA-TOUCH-DRIVING ${on} | `);
+ok(shipped.replace(/\n/g, '\r\n'), `USB-WIFI AA-TOUCH-DRIVING ${on} | `);
+// Without a touch line, touch stays off.
+ok(shipped.replace('touch = driving\n', ''), `USB-WIFI ${on} | `);
 ok('\ufeffwifi_band = 2.4 GHz # home\r\n', `USB-WIFI USB-WIFI-24 ${on} | `);
 ok('Touch = "Parked"', `USB-WIFI AA-TOUCH ${on} | `);
 ok('touch=driving\nethernet_ssh=on\n', `USB-WIFI AA-TOUCH-DRIVING ETH-SSH ${on} | `);
@@ -37,7 +39,7 @@ ok('touch=driving\n\ntuch=parked\ntouch=drivng\n', `USB-WIFI ${on} | 3, 4`);
 ok('a\nb\nc\nd\ne\nf\ng\n', `USB-WIFI ${on} | 1, 2, 3, ...`);
 ok('touch=$(reboot)\nwifi_band=`id`\n', `USB-WIFI ${on} | 1, 2`);
 // Stale empty files cannot override a setting; developer flags still work.
-ok(shipped, `USB-WIFI ${on} FW-BCN | `, ['CHANNEL-11', 'USB-WIFI-24', 'AA-TOUCH-DRIVING', 'ETH-SSH', 'FW-BCN']);
+ok(shipped.replace('touch = driving', 'touch = off'), `USB-WIFI ${on} FW-BCN | `, ['CHANNEL-11', 'USB-WIFI-24', 'AA-TOUCH-DRIVING', 'ETH-SSH', 'FW-BCN']);
 // Without settings.txt nothing changes.
 assert.equal(run(null, ['USB-WIFI', 'CHANNEL-11']), 'USB-WIFI CHANNEL-11 | \nnostick\n');
 assert.equal(run(null), '| \nnostick\n');
