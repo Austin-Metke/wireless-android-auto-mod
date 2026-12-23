@@ -63,11 +63,18 @@ install)
     [ "$s" = stock ] || [ "$s" = ours ] || die "Another change was found in the car's boot script."
     [ -d "$R/tmp/mnt/data_persist" ] || die "The car's data partition was not found."
     [ -s "$P/WAA-STEP3.cred" ] && [ -f "$P/settings.txt" ] || die "settings.txt or the Wi-Fi name file is missing."
+    # "ethernet_ssh = on": the key for rescue.sh. Never installed half: without a
+    # usable key there would be no way in when it is needed.
+    k=
+    if [ "$(tr 'A-Z' 'a-z' < "$P/settings.txt" | sed 's/#.*//' | tr -d ' \t\r"' | grep '^ethernet_ssh=' | tail -n 1)" = ethernet_ssh=on ]; then
+        k=$(tr -d '\r' < "$P/WAA-SSH.pub" 2>/dev/null | grep -E '^(ssh-rsa|ssh-ed25519|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/=]{20,}( |$)')
+        [ -n "$k" ] && [ "$(echo "$k" | wc -l)" = 1 ] || die "ethernet_ssh is on, but WAA-SSH.pub is missing or not valid."
+    fi
     rm -rf "$N"
     [ "$(free_kb "$R/tmp/mnt/data_persist")" -ge 61440 ] || die "The car needs 60 MB of free storage for this."
     ( umask 077; mkdir -p "$N/payload" ) || die "The car's data partition is full or read-only."
     # Only the mod's own files, the settings and the Wi-Fi name and password:
-    # no developer switches, SSH keys or anything else from the stick.
+    # no developer switches or anything else from the stick.
     while read -r h f; do
         case "$f" in */*|'') false ;; *) cp "$P/$f" "$N/payload/$f" && [ "$(sha "$N/payload/$f")" = "$h" ] ;; esac ||
             { rm -rf "$N"; die "A file did not copy correctly."; }
@@ -78,6 +85,10 @@ install)
         cmp -s "$P/PAYLOAD.SHA256" "$N/payload/PAYLOAD.SHA256" && cmp -s "$P/settings.txt" "$N/payload/settings.txt" &&
         cmp -s "$P/WAA-STEP3.cred" "$N/payload/WAA-STEP3.cred" && [ -s "$N/payload/boot.sh" ] ||
         { rm -rf "$N"; die "A file did not copy correctly."; }
+    if [ -n "$k" ]; then
+        ( umask 077; echo "$k" > "$N/payload/rescue.pub" ) && [ "$(cat "$N/payload/rescue.pub")" = "$k" ] ||
+            { rm -rf "$N"; die "A file did not copy correctly."; }
+    fi
     chmod 0755 "$N/payload/install-patches.sh" "$N/payload/waa-handshake" "$N/payload/join-watch" "$N/payload/wl-cca"
     [ ! -f "$D/boot.log" ] || cp "$D/boot.log" "$N/"
     for d in logs runs; do [ ! -d "$D/$d" ] || cp -r "$D/$d" "$N/"; done

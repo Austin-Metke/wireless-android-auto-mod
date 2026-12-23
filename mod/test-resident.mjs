@@ -138,6 +138,36 @@ const T = {
     for (let i = 0; i < 30; i++) fs.writeFileSync(path.join(c.r, `tmp/waa-usb/WAA-STEP5C-RUN1/f${i}.txt`), Buffer.alloc(300000, 65));
     c.unplug(); await until(() => c.log().includes('ended'), 'ended'); const s = fs.readdirSync(`${c.D}/runs/1`).map(f => fs.statSync(`${c.D}/runs/1/${f}`).size); assert.ok(Math.max(...s) <= 131072 && s.reduce((a, b) => a + b) <= 2097152, String(s.length));
   },
+  async 'rescue SSH: needs a key, works without the mod, repairs itself, survives uninstall'(k) {
+    const c = k(car()), KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOM1234synthetickeyfortestsonly9876 test@waa', set = 'ethernet_ssh = on\n', st = path.join(c.stick, 'settings.txt'), pub = path.join(c.stick, 'WAA-SSH.pub');
+    assert.equal((await c.install()).out, 'installed'); assert.ok(!c.has('payload/rescue.pub'), 'off: no key on the car');
+    const R = () => c.sh([`${c.D}/payload/rescue.sh`]); assert.equal((await R()).code, 0); assert.ok(!fs.existsSync(path.join(c.r, 'tmp/waa-rescue.lock')), 'off: exits');
+    fs.writeFileSync(st, set); const before = c.hook();
+    for (const bad of [null, 'x', `${KEY}\n${KEY}\n`, 'ssh-dss AAAAB3NzaC1kc3MAAACBAAAAAAAA a\n']) { bad === null ? fs.rmSync(pub) : fs.writeFileSync(pub, bad); assert.match((await c.install()).out, /WAA-SSH\.pub is missing or not valid/); assert.equal(c.hook(), before); assert.ok(c.has('payload/boot.sh'), 'old install kept'); }
+    fs.writeFileSync(pub, `${KEY}\r\n`); assert.equal((await c.install()).out, 'installed'); assert.equal(fs.readFileSync(`${c.D}/payload/rescue.pub`, 'utf8'), `${KEY}\n`); assert.ok(!c.has('payload/WAA-SSH.pub'), 'the session script must not see a key');
+    const bin = path.join(c.r, 'bin'), fw = path.join(c.r, 'fw'), calls = path.join(c.r, 'calls'), read = f => { try { return fs.readFileSync(f, 'utf8'); } catch { return ''; } };
+    const stub = (f, s) => { c.w(f, `#!/bin/sh\n${s}\n`); fs.chmodSync(path.join(c.r, f), 0o755); };
+    stub('bin/ifconfig', `echo "ifconfig $*" >> ${calls}`); stub('bin/insmod', `echo "insmod $*" >> ${calls}`); stub('bin/ssh-keygen', `echo k > ${c.r}/tmp/waa-eth/hostkey`);
+    stub('bin/iptables', `case "$1" in -nL) cat ${fw} 2>/dev/null;; -I) echo dpt:36001 >> ${fw};; -D) rm -f ${fw};; esac`); stub('usr/sbin/sshd', `echo $$ >> ${c.r}/sshd-pids; exec sleep 100`);
+    c.env.PATH = `${bin}:${process.env.PATH}`; c.env.PWD = c.r;
+    const net = path.join(c.r, 'sys/class/net/eth1/device'), eth = on => { fs.rmSync(path.dirname(net), { recursive: true, force: true }); if (on) { fs.mkdirSync(net, { recursive: true }); fs.symlinkSync('../../../bus/usb/drivers/asix', path.join(net, 'driver')); } };
+    const pids = () => read(path.join(c.r, 'sshd-pids')).split('\n').filter(Boolean).map(Number), W = path.join(c.r, 'tmp/waa-eth'), live = p => { try { process.kill(p, 0); return true; } catch { return false; } };
+    fs.writeFileSync(`${c.D}/payload/boot.sh`, 'exit 1\n'); fs.writeFileSync(`${c.D}/disabled`, '');
+    R(); await until(() => /insmod .*asix/.test(read(calls)), 'modules'); assert.equal(pids().length, 0);
+    eth(true); await until(() => pids().length === 1 && read(fw), 'sshd up'); assert.equal(read(path.join(W, 'authorized_keys')), `${KEY}\n`); assert.match(read(path.join(W, 'sshd_config')), /ListenAddress 192\.168\.77\.1\n[\s\S]*PasswordAuthentication no/); assert.match(read(calls), /eth1:waa 192\.168\.77\.1/);
+    fs.rmSync(fw); await until(() => read(fw), 'firewall rule put back'); assert.equal(read(fw), 'dpt:36001\n', 'one rule only');
+    process.kill(pids()[0], 'SIGKILL'); await until(() => pids().length === 2, 'sshd restarted');
+    assert.equal((await c.sh([`${c.D}/payload/resident.sh`, 'uninstall'])).out, 'uninstalled'); assert.equal(c.hook(), STOCK); assert.ok(!fs.existsSync(c.D)); await pause(2500); assert.ok(live(pids()[1]), 'still connected after uninstall');
+    eth(false); await until(() => !fs.existsSync(W) && !read(fw), 'cleaned up'); assert.ok(!live(pids()[1]));
+    fs.mkdirSync(W); eth(true); await pause(2500); assert.equal(pids().length, 2, "a stick session's SSH is left alone"); assert.deepEqual(fs.readdirSync(W), []);
+  },
+  async 'the boot hook starts rescue and the mod separately'(k) {
+    const c = k(car()), P = '/tmp/mnt/data_persist/waa/payload', h = fs.readFileSync(path.join(payload, 'stage_gap2.hooked.sh'), 'utf8'); assert.ok(h.includes(P));
+    for (const [i, boot] of ['echo boot >> $0.ran; exit 1', 'syntax ( error'].entries()) {
+      const d = path.join(c.r, `p${i}`); fs.mkdirSync(d); fs.writeFileSync(`${d}/boot.sh`, boot); fs.writeFileSync(`${d}/rescue.sh`, 'sleep 1; echo r > $0.ran; exec sleep 3');
+      fs.writeFileSync(`${d}/hook.sh`, h.replace(P, d)); await c.sh([`${d}/hook.sh`]); await until(() => fs.existsSync(`${d}/rescue.sh.ran`), 'rescue'); assert.equal(fs.existsSync(`${d}/boot.sh.ran`), i === 0);
+    }
+  },
   async 'the boot hook returns at once'(k) {
     const c = k(car()), t = Date.now(); assert.equal((await c.sh([path.join(payload, 'stage_gap2.hooked.sh')])).code, 0); assert.ok(Date.now() - t < 2500);
   }

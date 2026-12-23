@@ -969,7 +969,7 @@ verify_payload() {
     while read -r expected rel extra; do
         [ -z "$extra" ] || return 1
         case "$rel" in
-            install-patches.sh|aawl-shim.so|aac-hook.bin|pty-watch.awk|throughput-watch.awk|tx-trace.sh|tx-trace.awk|join-watch|wl-cca|waa-handshake|TOUCHTUNE.ID|LAUNCHER.NAME|jci-autoupdate|8821au.ko|boot.sh|resident.sh|stage_gap2.hooked.sh|usb-ids.txt) ;;
+            install-patches.sh|aawl-shim.so|aac-hook.bin|pty-watch.awk|throughput-watch.awk|tx-trace.sh|tx-trace.awk|join-watch|wl-cca|waa-handshake|TOUCHTUNE.ID|LAUNCHER.NAME|jci-autoupdate|8821au.ko|boot.sh|rescue.sh|resident.sh|stage_gap2.hooked.sh|usb-ids.txt) ;;
             *) return 1 ;;
         esac
         case "$seen" in *"|$rel|"*) return 1 ;; esac
@@ -982,10 +982,10 @@ verify_payload() {
         [ "$rel" = aawl-shim.so ] && SHIM_SHA256=$expected
         count=$((count + 1))
     done < "$USB/PAYLOAD.SHA256"
-    # 18 with the dongle driver, which WAA-USB-WIFI requires, and the
-    # permanent install's four files.
-    case "$seen" in *'|8821au.ko|'*) [ "$count" = 18 ] || return 1 ;;
-        *) [ "$count" = 13 ] && [ "$USBWIFI" = 0 ] || return 1 ;; esac
+    # 19 with the dongle driver, which WAA-USB-WIFI requires, and the
+    # permanent install's five files.
+    case "$seen" in *'|8821au.ko|'*) [ "$count" = 19 ] || return 1 ;;
+        *) [ "$count" = 14 ] && [ "$USBWIFI" = 0 ] || return 1 ;; esac
     [ -n "$SHIM_SHA256" ]
 }
 # Process name to PID via /proc/N/comm, using the shell's read (no fork per PID).

@@ -12,7 +12,7 @@ import { pinned } from './launcher-pins.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const hash = data => createHash('sha256').update(data).digest('hex');
-export const RESIDENT = ['boot.sh', 'resident.sh', 'stage_gap2.hooked.sh', 'usb-ids.txt'];
+export const RESIDENT = ['boot.sh', 'rescue.sh', 'resident.sh', 'stage_gap2.hooked.sh', 'usb-ids.txt'];
 export const LIB_SHA256 = 'e9eb5e0d42719c98efc5ef86a270b4b3c86467aced55d4c8158bd99e06bbd436';
 const symbols = file => execFileSync('readelf', ['--dyn-syms', '-W', file], { encoding: 'utf8' })
   .split('\n').map(line => line.trim().split(/\s+/)).filter(f => /^[0-9]+:$/.test(f[0]));
