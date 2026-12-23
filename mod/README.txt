@@ -3,11 +3,10 @@ Mazda Connect, firmware 74.00.324A only. United States only.
 
 INSTALL
  1. Copy everything to the top level of a FAT32 stick, .up file included.
- 2. Phone: Android Auto developer settings, audio codec PCM.
- 3. Optional: edit settings.txt.
- 4. Park. Start the car and wait two minutes. Keep the car on.
- 5. Insert the stick, choose INSTALL.
- 6. Swap the stick for the Wi-Fi dongle (RTL8811AU/RTL8821AU) and restart
+ 2. Optional: edit settings.txt.
+ 3. Park. Start the car and wait two minutes. Keep the car on.
+ 4. Insert the stick, choose INSTALL.
+ 5. Swap the stick for the Wi-Fi dongle (RTL8811AU/RTL8821AU) and restart
     the car. Leave the dongle plugged in.
 
 UNINSTALL

@@ -27,11 +27,10 @@ use in the United States.
 
 ## Install
 
-1. Extract the ZIP straight onto the stick, not into a folder. Include the oddly
-   named `.up` file: it starts the mod. Never type its name into a terminal.
-2. On the phone, open Android Auto's developer settings and set the audio codec
-   to **PCM**.
-3. If you like, change `settings.txt`:
+1. Download the mod's ZIP from the
+   [Releases page](https://github.com/Austin-Metke/wireless-android-auto-mod/releases)
+   and extract it straight onto the stick, not into a folder. Include the oddly named `.up` file: it starts the mod. Never type its name into a terminal.
+2. If you like, change `settings.txt`:
 
 | Setting | Values | Default |
 |---|---|---|
@@ -41,10 +40,10 @@ use in the United States.
 | `logs` | `off`, `on` (last three sessions, at most 6 MB) | `off` |
 | `crash_log` | `off`, `on` (see [Problems](#problems)) | `off` |
 
-4. Park, start the car and wait two minutes. Keep the car on until the install is done.
-5. Insert the stick and choose **INSTALL**. (**RUN ONCE** starts the mod for one
+3. Park, start the car and wait two minutes. Keep the car on until the install is done.
+4. Insert the stick and choose **INSTALL**. (**RUN ONCE** starts the mod for one
    drive without installing anything.)
-6. When the screen says it is installed, swap the stick for the dongle and restart
+5. When the screen says it is installed, swap the stick for the dongle and restart
    the car.
 
 ## Use
