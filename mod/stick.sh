@@ -29,8 +29,6 @@ if [ "$TEST" = 1 ]; then
     WIRED_CONNECT_SECS=${WAA_WIRED_CONNECT_SECS:-4}
     WIRED_HOLD_SECS=${WAA_WIRED_HOLD_SECS:-5}
     WIRED_UNPLUG_SECS=${WAA_WIRED_UNPLUG_SECS:-2}
-    STA_JOIN_SECS=${WAA_STA_JOIN_SECS:-8}
-    STA_DHCP_SECS=${WAA_STA_DHCP_SECS:-3}
     SEND_SECS=${WAA_SEND_SECS:-5}
     CCA_SETTLE_SECS=${WAA_CCA_SETTLE_SECS:-0}
     FW_WAIT_SECS=${WAA_FW_WAIT_SECS:-3}
@@ -60,8 +58,6 @@ else
     WIRED_CONNECT_SECS=180
     WIRED_HOLD_SECS=900
     WIRED_UNPLUG_SECS=20
-    STA_JOIN_SECS=120
-    STA_DHCP_SECS=30
     SEND_SECS=40
     STA_KICK_SECS=12
     STA_KICK_MAX=10
@@ -210,13 +206,7 @@ FW_VIF=waa1
 FW_VIF_MADE=0
 CRED="$USB/WAA-STEP3.cred"
 SSH_PUB="$USB/WAA-SSH.pub"
-# 1.0.45: the phone hotspot's name and password for the client-mode speed
-# test (ssid= and psk= lines, written by the user). Absent: not offered.
-HOTSPOT="$USB/WAA-HOTSPOT.cred"
-HOTSPOT_OK=0
-CLIENT_AUTO=0
-# The address the speed test's iperf2 server binds: the AP address, or in
-# client mode the one the phone's hotspot leases to the car.
+# The address the speed test's iperf2 server binds: the AP address.
 IPERF_IP=$AP_IP
 # The stock sshd already listens on 0.0.0.0:36000 (every probe and step-3
 # netstat shows it), so a second sshd there can never bind (car RUN26).
@@ -335,7 +325,7 @@ TX_TRACE_PID=
 TX_TRACE_STARTED=0
 IPERF_PID= IPERF_FILTER_PID=
 JOIN_PID=
-WPA_PID= UDHCPC_PID= RESP_LOOP_PID=
+RESP_LOOP_PID=
 DHCP_RESTARTS=0 DHCP_NO_LEASE_SECS=0
 LOCKED=0 SHIM_MOUNTED=0 AAPA_RESTARTED=0 BDS_MOUNTED=0 BDS_RESTARTED=0
 IP_SET=0 FW_RULE=0 DHCP_FW_RULE=0 SSH_FW=0 SSH_UP=0 SSH=0 MADE_AAWL=0 MADE_WORK=0
@@ -979,7 +969,7 @@ verify_payload() {
     while read -r expected rel extra; do
         [ -z "$extra" ] || return 1
         case "$rel" in
-            install-patches.sh|aawl-shim.so|aac-hook.bin|pty-watch.awk|throughput-watch.awk|tx-trace.sh|tx-trace.awk|hotspot-auto.sh|hotspot-scan.awk|join-watch|wl-cca|waa-handshake|TOUCHTUNE.ID|LAUNCHER.NAME|jci-autoupdate|8821au.ko|boot.sh|resident.sh|stage_gap2.hooked.sh|usb-ids.txt) ;;
+            install-patches.sh|aawl-shim.so|aac-hook.bin|pty-watch.awk|throughput-watch.awk|tx-trace.sh|tx-trace.awk|join-watch|wl-cca|waa-handshake|TOUCHTUNE.ID|LAUNCHER.NAME|jci-autoupdate|8821au.ko|boot.sh|resident.sh|stage_gap2.hooked.sh|usb-ids.txt) ;;
             *) return 1 ;;
         esac
         case "$seen" in *"|$rel|"*) return 1 ;; esac
@@ -1262,34 +1252,10 @@ hapd_sta() {
     ct=$(printf '%s\n' "$out" | sed -n 's/^connected_time=\([0-9][0-9]*\)$/\1/p' | head -n 1)
     printf 'sta_n=%s sta=%s inactive_s=%s conn_s=%s' "$(cap999 "$n")" "$fl" "$(cap999 "$in")" "$(cap999 "$ct")"
 }
-# 1.0.45: wpa_supplicant's state in client mode as a short token, from
-# `wpa_cli status` (wpa_state only; its other lines name the network).
-wpa_token() {
-    local s
-    s=$(timeout -s KILL -t 2 wpa_cli -p "$WORK/wpa.ctrl" -i "$IF" status 2>/dev/null |
-        sed -n 's/^wpa_state=\([A-Z0-9_]*\)$/\1/p' | head -n 1)
-    case "$s" in
-        COMPLETED) printf completed ;;
-        SCANNING) printf scanning ;;
-        AUTHENTICATING) printf authenticating ;;
-        ASSOCIATING) printf associating ;;
-        ASSOCIATED) printf associated ;;
-        4WAY_HANDSHAKE) printf 4way ;;
-        GROUP_HANDSHAKE) printf group ;;
-        DISCONNECTED) printf disconnected ;;
-        INACTIVE) printf inactive ;;
-        INTERFACE_DISABLED) printf disabled ;;
-        '') printf unknown ;;
-        *) printf other ;;
-    esac
-}
 wifi_diag_sample() {
     local stamp="$1" st sta
     st=$(val_of "$WORK/audio_iw_now" st)
-    # Client mode has no hostapd: the station field is wpa_supplicant's state.
-    if [ "$MODE" = client ]; then sta="sta_n=none sta=$(wpa_token) inactive_s=none conn_s=none"
-    else sta=$(hapd_sta)
-    fi
+    sta=$(hapd_sta)
     printf '%s iw=%s %s %s kmsg=%s\n' "$stamp" "${st:-none}" \
         "$(if_info)" "$sta" "$(kmsg_delta)" >> "$OUT/wifi-samples.txt"
 }
@@ -2288,17 +2254,10 @@ audio_diag_sample() {
     cp "$WORK/audio_iw_now" "$WORK/audio_iw_prev"
     # Read-only, bounded AP snapshot. Missing responses are unknown, not
     # evidence that the phone left. Export fixed tokens, never raw CLI output.
-    # In client mode the car is the station: ap=client, associated from
-    # wpa_supplicant's state.
-    if [ "$MODE" = client ]; then
-        bss=client
-        case "$(wpa_token)" in completed) associated=yes ;; unknown) ;; *) associated=no ;; esac
-    else
-        ap=$(timeout -s KILL -t 2 hostapd_cli -p "$WORK/hostapd.ctrl" status 2>/dev/null || true)
-        case "$ap" in *state=ENABLED*) bss=enabled ;; *state=DISABLED*) bss=disabled ;; esac
-        if printf '%s\n' "$ap" | grep -q '^num_sta\[0\]=[1-9][0-9]*$'; then associated=yes
-        elif printf '%s\n' "$ap" | grep -q '^num_sta\[0\]=0$'; then associated=no
-        fi
+    ap=$(timeout -s KILL -t 2 hostapd_cli -p "$WORK/hostapd.ctrl" status 2>/dev/null || true)
+    case "$ap" in *state=ENABLED*) bss=enabled ;; *state=DISABLED*) bss=disabled ;; esac
+    if printf '%s\n' "$ap" | grep -q '^num_sta\[0\]=[1-9][0-9]*$'; then associated=yes
+    elif printf '%s\n' "$ap" | grep -q '^num_sta\[0\]=0$'; then associated=no
     fi
     printf '%s ap=%s associated=%s session_trail=%s drops=%s video_trail=%s\n' \
         "$stamp" "$bss" "$associated" "$(session_trail)" "$(drop_trail)" "$(vstate_trail)" \
@@ -3173,8 +3132,7 @@ fw_mr_start() {
 run_throughput() {
     local up down lead
     [ -x "$WAA_ROOT/usr/bin/iperf" ] || fail throughput-missing "The car's iperf2 tool is missing."
-    # Client mode reads the CCA settings before wpa_supplicant starts.
-    [ "$MODE" = throughput ] && cca_read
+    cca_read
     mkfifo "$WORK/iperf.fifo" || fail throughput-start "Could not start the Wi-Fi test."
     awk -v car="$IPERF_IP" -v port="$PORT" -v uptime="$WAA_ROOT/proc/uptime" \
         -f "$USB/throughput-watch.awk" < "$WORK/iperf.fifo" > "$WORK/throughput-samples" &
@@ -3186,13 +3144,9 @@ run_throughput() {
     kill -0 "$IPERF_PID" 2>/dev/null && kill -0 "$IPERF_FILTER_PID" 2>/dev/null ||
         fail throughput-start "The Wi-Fi test server did not start."
     kv throughput_server ready
-    [ "$MODE" = client ] || kv ap_channel "$CH"
+    kv ap_channel "$CH"
     mark throughput-ready
-    if [ "$MODE" = client ]; then
-        lead="The car joined the phone's hotspot.\nKeep the hotspot on until the end."
-    else
-        lead="Join the saved test Wi-Fi on your phone.\nKeep the network even without Internet."
-    fi
+    lead="Join the saved test Wi-Fi on your phone.\nKeep the network even without Internet."
     # 1.0.45: two phases. The phone's tradeoff (-r) reverse connection
     # never arrived in any speed run (RUN105-118: "expected reverse
     # connect did not occur"), so car -> phone was never measured. The
@@ -3219,16 +3173,11 @@ run_throughput() {
     mark throughput-end
     exit 0
 }
-# The phone's address for the car's send: the AP's first lease (speed
-# mode) or the hotspot's router option (client mode). Workspace only,
+# The phone's address for the car's send: the AP's first lease. Workspace only,
 # never reported.
 phone_ip() {
     local ip
-    if [ "$MODE" = client ]; then
-        ip=$(sed -n '1p' "$WORK/sta.router" 2>/dev/null)
-    else
-        ip=$(dumpleases -f "$WORK/udhcpd.leases" 2>/dev/null | awk '$1 ~ /:/ { print $2; exit }')
-    fi
+    ip=$(dumpleases -f "$WORK/udhcpd.leases" 2>/dev/null | awk '$1 ~ /:/ { print $2; exit }')
     printf '%s\n' "$ip" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || return 1
     printf '%s' "$ip"
 }
@@ -3262,179 +3211,6 @@ throughput_send() {
     else kv throughput_send no-data
     fi
     throughput_export
-}
-
-# --- Client-mode speed test (1.0.45) ---
-# RUN115-118: the car's contention-based frames (beacons, probe responses,
-# data) barely went out while its ACKs did, on channels every other radio
-# found usable. Here the car joins the phone's hotspot as a station with
-# the car's own wpa_supplicant (started as NMS does: nl80211 on wlan0) and
-# serves the same two-phase iperf2 test on the address the hotspot leases
-# it. Same radio and CCA, the station transmit path instead of the AP's:
-# healthy here points at the AP role, starved too at channel access. The
-# hotspot must be 2.4 GHz and WPA2 (this wpa_supplicant 2.6 has no SAE).
-#
-# WAA-HOTSPOT.cred is validated before anything changes, like WAA-SSH.pub:
-# one ssid= and one psk= line of printable ASCII, 1-32 and 8-63 bytes.
-ensure_hotspot() {
-    local ssid psk stripped
-    HOTSPOT_OK=0
-    [ -e "$HOTSPOT" ] || { kv hotspot_cred none; return 0; }
-    [ -f "$HOTSPOT" ] && [ ! -L "$HOTSPOT" ] || return 1
-    ssid=$(sed -n 's/^ssid=//p' "$HOTSPOT" | head -n 1 | tr -d '\r')
-    psk=$(sed -n 's/^psk=//p' "$HOTSPOT" | head -n 1 | tr -d '\r')
-    stripped=$(printf '%s' "$ssid:$psk" | tr -d ' -~')
-    [ -z "$stripped" ] && [ "${#ssid}" -ge 1 ] && [ "${#ssid}" -le 32 ] &&
-        [ "${#psk}" -ge 8 ] && [ "${#psk}" -le 63 ] || return 1
-    HOTSPOT_OK=1
-    kv hotspot_cred ok
-}
-# wpa_supplicant.conf in the workspace, mode 0600. The SSID goes in as hex
-# so no byte of it is parsed; the passphrase is quoted (wpa_supplicant
-# takes the last quote on the line as the end, and # inside quotes is not
-# a comment). Credentials reach the file only through printf.
-sta_conf_write() {
-    local ssid psk hex
-    ssid=$(sed -n 's/^ssid=//p' "$HOTSPOT" | head -n 1 | tr -d '\r')
-    psk=$(sed -n 's/^psk=//p' "$HOTSPOT" | head -n 1 | tr -d '\r')
-    hex=$(printf '%s' "$ssid" | od -An -tx1 | tr -d ' \n')
-    [ "${#hex}" = "$((2 * ${#ssid}))" ] || return 1
-    (
-        umask 077
-        {
-            printf 'ctrl_interface=%s/wpa.ctrl\nap_scan=1\nnetwork={\n' "$WORK"
-            printf '\tssid=%s\n' "$hex"
-            printf '\tpsk="%s"\n' "$psk"
-            printf '\tkey_mgmt=WPA-PSK\n\tproto=RSN\n\tpairwise=CCMP\n\tscan_ssid=1\n}\n'
-        } > "$WORK/wpa.conf"
-    )
-}
-# Waits for wpa_state=COMPLETED, keeping the states seen on the way (at
-# most 12, as tokens). Report: sta_join (completed|timeout|wpa-exit),
-# sta_join_secs, sta_trail.
-STA_JOIN=none
-sta_join() {
-    local i=0 st last= trail= n=0
-    STA_JOIN=timeout
-    while [ "$i" -lt "$STA_JOIN_SECS" ]; do
-        kill -0 "$WPA_PID" 2>/dev/null || { STA_JOIN=wpa-exit; break; }
-        st=$(wpa_token)
-        if [ "$st" != "$last" ] && [ "$n" -lt 12 ]; then
-            trail="${trail:+$trail-}$st"
-            n=$((n + 1))
-            last=$st
-        fi
-        [ "$st" = completed ] && { STA_JOIN=completed; break; }
-        sleep 1
-        i=$((i + 1))
-    done
-    kv sta_join "$STA_JOIN"
-    kv sta_join_secs "$(cap999 "$i")"
-    kv sta_trail "${trail:-none}"
-}
-# The hotspot's channel from wpa_cli's freq= line (2.4 GHz only here).
-sta_channel() {
-    local f
-    f=$(timeout -s KILL -t 2 wpa_cli -p "$WORK/wpa.ctrl" -i "$IF" status 2>/dev/null |
-        sed -n 's/^freq=\([0-9][0-9]*\)$/\1/p' | head -n 1)
-    case "$f" in
-        2484) printf 14 ;;
-        24[1-7][0-9])
-            if [ "$(((f - 2407) % 5))" = 0 ]; then printf '%s' "$(((f - 2407) / 5))"; else printf other; fi ;;
-        '') printf none ;;
-        *) printf other ;;
-    esac
-}
-# BusyBox udhcpc, once (-q), giving up after five discovers (-n). Its
-# event script addresses wlan0 and keeps the address and the router (the
-# phone) in the workspace; no route, DNS or hostname is changed. Report:
-# sta_dhcp (ok|failed), sta_dhcp_secs. The address is never reported.
-sta_dhcp() {
-    local i=0 ip
-    cat > "$WORK/udhcpc.sh" <<'SCRIPT'
-#!/bin/sh
-case "$1" in
-    bound|renew)
-        ifconfig "$interface" "$ip" netmask "${subnet:-255.255.255.0}" up || exit 1
-        umask 077
-        printf '%s\n' "$ip" > "$STA_LEASE"
-        set -- $router
-        printf '%s\n' "$1" > "$STA_ROUTER" ;;
-    deconfig)
-        ifconfig "$interface" 0.0.0.0 ;;
-esac
-exit 0
-SCRIPT
-    chmod 0700 "$WORK/udhcpc.sh"
-    STA_LEASE="$WORK/sta.lease" STA_ROUTER="$WORK/sta.router" \
-        udhcpc -i "$IF" -f -q -n -t 5 -T 3 -s "$WORK/udhcpc.sh" >/dev/null 2>&1 &
-    UDHCPC_PID=$!
-    while kill -0 "$UDHCPC_PID" 2>/dev/null && [ "$i" -lt "$STA_DHCP_SECS" ]; do
-        sleep 1
-        i=$((i + 1))
-    done
-    kill "$UDHCPC_PID" 2>/dev/null
-    wait "$UDHCPC_PID" 2>/dev/null
-    UDHCPC_PID=
-    ip=$(sed -n '1p' "$WORK/sta.lease" 2>/dev/null)
-    kv sta_dhcp_secs "$(cap999 "$i")"
-    if printf '%s\n' "$ip" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
-        IP_SET=1
-        IPERF_IP=$ip
-        kv sta_dhcp ok
-        return 0
-    fi
-    kv sta_dhcp failed
-    return 1
-}
-run_client() {
-    WORK=$(mktemp -d "$WAA_ROOT/tmp/waa-step5c.XXXXXX") ||
-        fail temp-directory "Could not create the runtime workspace."
-    MADE_WORK=1
-    sta_conf_write || fail hotspot-config "Could not prepare the hotspot settings."
-    popup "Joining the phone's hotspot.\nTurn it on now if it is off:\n2.4 GHz band, WPA2 security."
-    if first_pid wpa_supplicant >/dev/null; then
-        killall wpa_supplicant 2>/dev/null
-        sleep 1
-    fi
-    ifconfig "$IF" down >/dev/null 2>&1
-    sleep 1
-    iw reg set US >/dev/null 2>&1
-    ifconfig "$IF" up >/dev/null 2>&1 || fail ifconfig "Could not bring up wlan0."
-    mark sta-up
-    join_start
-    audio_diag_start
-    fw_stats_snap pre
-    kv fw_stats_pre "$FWSTAT_ST"
-    # Interface up and idle: a firmware restart here cannot cost the join.
-    cca_read
-    coex_off
-    wpa_supplicant -i "$IF" -D nl80211 -c "$WORK/wpa.conf" >/dev/null 2>&1 &
-    WPA_PID=$!
-    mark sta-start
-    sta_join
-    if [ "$STA_JOIN" != completed ]; then
-        kv sta_channel none
-        join_stop
-        fw_stats_finish
-        RESULT=client-no-join
-        MESSAGE="The car did not join the hotspot. Check 2.4 GHz, WPA2, and\nthe name and password in WAA-HOTSPOT.cred."
-        exit 0
-    fi
-    mark sta-joined
-    kv sta_channel "$(sta_channel)"
-    if ! sta_dhcp; then
-        join_stop
-        fw_stats_finish
-        RESULT=client-no-dhcp
-        MESSAGE="The car joined the hotspot but got no address."
-        exit 0
-    fi
-    mark sta-dhcp
-    iptables -I INPUT 1 -i "$IF" -p tcp --dport "$PORT" -j ACCEPT >/dev/null 2>&1 &&
-        FW_RULE=1
-    [ "$FW_RULE" = 1 ] || fail firewall "Could not open TCP $PORT on wlan0."
-    run_throughput
 }
 
 # 1.0.45: after the watch loop, keep answering the phone's Bluetooth
@@ -3493,9 +3269,6 @@ stop_ap() {
     mark stop-ap-dhcp
     [ -z "$HOSTAPD_PID" ] || { stop_pid "$HOSTAPD_PID" hostapd; HOSTAPD_PID=; }
     mark stop-ap-hostapd
-    # Client mode: wpa_supplicant deauthenticates from the hotspot on TERM.
-    [ -z "$UDHCPC_PID" ] || { stop_pid "$UDHCPC_PID" udhcpc; UDHCPC_PID=; }
-    [ -z "$WPA_PID" ] || { stop_pid "$WPA_PID" wpa; WPA_PID=; }
     fw_vif_remove
     dscp_down
     if [ "$FW_RULE" = 1 ]; then
@@ -3871,7 +3644,7 @@ recover_stock() {
         mark ssh-stopped
     fi
     [ "$AAPA_RESTARTED" = 1 ] || [ "$BDS_RESTARTED" = 1 ] || [ "$IP_SET" = 1 ] || [ "$FW_RULE" = 1 ] || [ "$FW_BCN_BOUND" = 1 ] ||
-        [ -n "$WPA_PID" ] || return 0
+        return 0
     RECOVERY=failed
     # Stage 2: take the AP down FIRST (deauth), before touching jciAAPA.
     # Three car runs (1.0.0 RUN1, RUN3-freeze, 1.0.1 RUN6) stalled in the
@@ -3880,9 +3653,9 @@ recover_stock() {
     # is attempted even if an earlier one failed, so a failed AP teardown
     # still attempts the restores before reporting recovery-failed.
     if [ "$IP_SET" = 1 ] || [ "$FW_RULE" = 1 ] || [ -n "$HOSTAPD_PID" ] || [ -n "$DHCP_PID" ] || [ -n "$HAPD_MON_PID" ] ||
-       [ -n "$WPA_PID" ] || [ -n "$UDHCPC_PID" ] || [ "$FW_VIF_MADE" = 1 ]; then
+       [ "$FW_VIF_MADE" = 1 ]; then
         stop_ap
-        if [ "$MODE" = client ]; then mark sta-stopped; else mark ap-stopped; fi
+        mark ap-stopped
         # Give the phone a moment to notice the deauth and disconnect
         # before the jciAAPA restore restart below.
         sleep "$SETTLE_SECS"
@@ -3961,9 +3734,6 @@ recover_stock() {
     [ "$rc" = 0 ] && RECOVERY=restored
     return "$rc"
 }
-# Replaced by the sourced hotspot diagnostic when it owns traffic workers.
-client_auto_stop() { :; }
-client_auto_restore() { :; }
 # --- 30 fps attribute copies (1.0.59, WAA-FPS-30) ---
 fps_count() {
     local c
@@ -4346,7 +4116,6 @@ cleanup() {
     # First of all, and whatever happens next: Mazda's own screens.
     [ "${sess_connected:-no}" != yes ] || aa_screen_leave
     fps_report
-    client_auto_stop
     cca_kept
     throughput_stop
     join_stop
@@ -4363,8 +4132,6 @@ cleanup() {
     elif [ "$RECOVERY" = restored ]; then
         MESSAGE="$MESSAGE\nStock state restored."
     fi
-    # 1.0.53: the hotspot bench may have reloaded the Wi-Fi driver.
-    client_auto_restore
     # After the AP teardown; runs whatever the stock recovery's outcome.
     coex_restore
     usbwifi_down
@@ -4475,7 +4242,6 @@ grep -q ' /usr/lib/libaap_interface\.so ' "$WAA_ROOT/proc/mounts" 2>/dev/null &&
 [ -e "$AAWL" ] && fail stale-workspace "A previous step-5c workspace exists.\nReboot before trying again."
 ensure_credentials || fail credentials "Could not prepare the Wi-Fi credentials."
 ensure_sshkey || fail ssh-key "WAA-SSH.pub is not a valid single-line SSH public key."
-ensure_hotspot || fail hotspot-cred "WAA-HOTSPOT.cred needs an ssid= line (1-32 characters)\nand a psk= line (8-63 characters)."
 
 AAPA_PID=$(proc_pid "$AAPA") || fail aapa-not-running "jciAAPA is not running."
 SVC_PID=$(proc_pid aap_service) || fail aap-service-not-running "aap_service is not running."
@@ -4694,16 +4460,6 @@ run_wired() {
     exit 0
 }
 MODE=wireless
-# 1.0.52: the Android Auto question comes first even with WAA-AUTO-HOTSPOT
-# on the stick; OTHER then offers the automatic hotspot test, so one stick
-# serves both runs. The switch and the saved hotspot are checked up front.
-AUTO_OFFER=0
-if flag WAA-AUTO-HOTSPOT; then
-    [ -f "$USB/WAA-AUTO-HOTSPOT" ] && [ ! -L "$USB/WAA-AUTO-HOTSPOT" ] &&
-        [ ! -s "$USB/WAA-AUTO-HOTSPOT" ] || fail auto-marker "Automatic hotspot switch is invalid."
-    [ "$HOTSPOT_OK" = 1 ] || fail hotspot-missing "Saved phone hotspot settings are missing."
-    AUTO_OFFER=1
-fi
 eth_begin
 RUN_TEXT="Start the wireless Android Auto test?\nPark first and unplug USB phones.\nKeep phone Bluetooth and Wi-Fi ON.\nAbout 8 minutes."
 [ "$USBWIFI" = 1 ] && RUN_TEXT="Start wireless Android Auto on the USB Wi-Fi dongle?\nPark first and unplug USB phones.\nKeep phone Bluetooth and Wi-Fi ON.\nYou will be asked to swap the stick for the dongle."
@@ -4716,22 +4472,9 @@ if [ "$RESIDENT" = 0 ] && ! ask RUN OTHER "$RUN_TEXT"; then
     # 1.0.58: offered only while SSH over Ethernet is up.
     if [ "$ETH_READY" = 1 ] && ask SSH OTHER "Hold SSH over Ethernet without a test?\nNo Wi-Fi network, no Android Auto.\nUp to 60 minutes."; then
         MODE=eth-ssh
-    elif [ "$AUTO_OFFER" = 1 ]; then
-        MODE=client
-        CLIENT_AUTO=1
-        kv client_test automatic
-        if ! ask RUN CANCEL "Test the phone hotspot automatically? About 5 minutes.\nPark first and unplug USB phones. Turn phone Bluetooth OFF.\nTurn hotspot ON: 2.4 GHz, WPA2, visible.\nKeep it on until the test finishes.\nA speed test follows: it needs iperf2, or can be skipped."; then
-            RESULT=cancelled
-            MESSAGE="Cancelled. Nothing was changed on the car."
-            exit 0
-        fi
     elif ask WIFI OTHER "Test Wi-Fi speed without Android Auto?\nRequires iperf2 on the phone.\nKeep Bluetooth ON; unplug USB phones."; then
         MODE=throughput
         PORT=5001
-        # 1.0.45: offered only with a valid WAA-HOTSPOT.cred on the USB.
-        if [ "$HOTSPOT_OK" = 1 ] && ask HOTSPOT CAR "Which network for the speed test?\nHOTSPOT: the car joins the phone's hotspot.\nCAR: the phone joins the car's network."; then
-            MODE=client
-        fi
     elif ask WIRED CANCEL "Record a wired Android Auto session instead?\nUnplug the phone now. After a restart\nyou will plug it into the other USB port."; then
         MODE=wired
     else
@@ -4747,14 +4490,6 @@ if [ "$USBWIFI" = 1 ]; then
 fi
 [ "$MODE" = eth-ssh ] && run_eth_hold
 [ "$MODE" = wired ] && run_wired
-if [ "$MODE" = client ]; then
-    if [ "$CLIENT_AUTO" = 1 ]; then
-        . "$USB/hotspot-auto.sh"
-        run_client_auto
-    else
-        run_client
-    fi
-fi
 [ "$USBWIFI" = 1 ] && usbwifi_up
 channel_override
 edca_override

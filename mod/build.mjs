@@ -285,8 +285,6 @@ export function build(launcherDir, rootfs, output, usbWifiKo = process.env.WAA_U
   files.set('throughput-watch.awk', fs.readFileSync(path.join(here, 'throughput-watch.awk')));
   files.set('tx-trace.sh', fs.readFileSync(path.join(here, 'tx-trace.sh')));
   files.set('tx-trace.awk', fs.readFileSync(path.join(here, 'tx-trace.awk')));
-  files.set('hotspot-auto.sh', fs.readFileSync(path.join(here, 'hotspot-auto.sh')));
-  files.set('hotspot-scan.awk', fs.readFileSync(path.join(here, 'hotspot-scan.awk')));
   files.set('join-watch', buildResponder('join-watch.c', 'join-watch'));
   files.set('wl-cca', buildResponder('wl-cca.c', 'wl-cca'));
   files.set('waa-handshake', buildResponder());
@@ -322,7 +320,7 @@ export function build(launcherDir, rootfs, output, usbWifiKo = process.env.WAA_U
     'Unmodified TouchTune launcher: https://github.com/Miatafy/TouchTune (GPL-3.0-or-later).\n' +
     'INSTALL changes one startup file on the car, /jci/scripts/stage_gap2.sh, and UNINSTALL restores it. RUN ONCE changes nothing permanently.\n'));
 
-  const runtime = ['install-patches.sh', 'aawl-shim.so', 'aac-hook.bin', 'pty-watch.awk', 'throughput-watch.awk', 'tx-trace.sh', 'tx-trace.awk', 'hotspot-auto.sh', 'hotspot-scan.awk', 'join-watch', 'wl-cca',
+  const runtime = ['install-patches.sh', 'aawl-shim.so', 'aac-hook.bin', 'pty-watch.awk', 'throughput-watch.awk', 'tx-trace.sh', 'tx-trace.awk', 'join-watch', 'wl-cca',
     'waa-handshake', 'TOUCHTUNE.ID', 'LAUNCHER.NAME', 'jci-autoupdate', ...(usbWifiKo ? ['8821au.ko', ...RESIDENT] : [])];
   files.set('PAYLOAD.SHA256', Buffer.from(runtime.map(rel => `${hash(files.get(rel))}  ${rel}\n`).join('')));
 

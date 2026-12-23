@@ -15,7 +15,6 @@ import { payload, monitorText } from './decoder-fixtures.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const [rootfsArg, launcherArg] = process.argv.slice(2);
 const armOnly = process.argv.includes('--arm-only');
-const hotspotOnly = process.argv.includes('--hotspot-only');
 const usbwifiOnly = process.argv.includes('--usbwifi-only');
 if (!rootfsArg || !launcherArg) throw new Error('Usage: node test.mjs ROOTFS LAUNCHER_USB');
 const rootfs = path.resolve(rootfsArg);
@@ -42,7 +41,7 @@ wrapper('openssl', path.join(rootfs, 'usr/bin/openssl'));
 for (const name of ['jci-dialog', 'ps', 'pidof', 'hostapd', 'hostapd_cli', 'udhcpd',
   'ifconfig', 'iptables', 'dbus-monitor', 'dbus-send', 'mount', 'umount',
   'smctl', 'killall', 'iw', 'sync', 'dumpleases', 'sshd', 'ssh-keygen', 'dmesg', 'tc', 'iperf',
-  'wpa_supplicant', 'wpa_cli', 'udhcpc', 'ping', 'insmod', 'calibrator']) {
+  'insmod', 'calibrator']) {
   fs.copyFileSync(path.join(here, 'test-double.mjs'), path.join(bin, name));
   fs.chmodSync(path.join(bin, name), 0o755);
 }
@@ -67,15 +66,6 @@ try {
   ok('bounded TX trace parsing, privacy and debug restoration');
   execFileSync(process.execPath, [path.join(here, 'test-tx-trigger.mjs'), rootfs], { stdio: 'inherit' });
   ok('TX trace starts before DHCP/TCP and records untriggered cleanup');
-  assert.ok(fs.existsSync(path.join(here, 'test-hotspot-auto.mjs')), 'hotspot module regression test exists');
-  // Timing-sensitive (its firmware-lever stages race the doubles under
-  // qemu): up to three tries, and the last failure still fails the suite.
-  if (process.env.WAA_TEST_SKIP_HOTSPOT === '1') console.log('# hotspot-auto SKIPPED (WAA_TEST_SKIP_HOTSPOT=1)');
-  else for (let attempt = 1; ; attempt++) {
-    try { execFileSync(process.execPath, [path.join(here, 'test-hotspot-auto.mjs'), rootfs], { stdio: 'inherit' }); break; }
-    catch (e) { if (attempt >= 3) throw e; console.log(`# hotspot-auto attempt ${attempt} failed, retrying`); }
-  }
-  ok('automatic hotspot discovery, load verdict and cleanup');
   execFileSync(process.execPath, [path.join(here, 'test-join-watch.mjs')], { stdio: 'inherit' });
   ok('join-watch nl80211 parser on synthetic MLME datagrams');
   execFileSync(process.execPath, [path.join(here, 'test-wl-cca.mjs')], { stdio: 'inherit' });
@@ -443,11 +433,10 @@ unsigned waa_t_start(unsigned h, unsigned si) {
   }
 
   // ---- Deployment shell ----
-  const HOTSPOT_CRED = 'ssid=Test "Hot#spot" 9876\npsk=pa"ss#word 5432\n';
   async function runCase(mode, { expected = 'complete', code = 0, firmware = '74.00.324',
     restartsAapa = 2, restartsBds = 2, uptime = '300.00 200.00\n', ssh = null, testCase = null, sshdFail = false,
     wired = false, coex = 'file', fwstat = null, channels = [], edca = false, cca = [], runs = [],
-    runDir = 'WAA-STEP5C-RUN1', hotspot = null, autoHotspot = false, fwMr = false, coexLate = false, staKickOff = false, apOfdm = false,
+    runDir = 'WAA-STEP5C-RUN1', fwMr = false, coexLate = false, staKickOff = false, apOfdm = false,
     aapTimeouts = null, aapPing = false, dscpOff = false, fwBcn = false,
     ethFlag = false, eth = null, ethPreload = false, ethInUse = false, fps = null, usbWifi = null, env = {} } = {}) {
     const dir = path.join(work, `case-${mode}`);
@@ -467,7 +456,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     fs.chmodSync(path.join(usb, 'join-watch'), 0o755);
     fs.copyFileSync(path.join(here, 'test-double.mjs'), path.join(usb, 'wl-cca'));
     fs.chmodSync(path.join(usb, 'wl-cca'), 0o755);
-    const runtime = ['install-patches.sh', 'aawl-shim.so', 'pty-watch.awk', 'throughput-watch.awk', 'tx-trace.sh', 'tx-trace.awk', 'hotspot-auto.sh', 'hotspot-scan.awk', 'join-watch', 'wl-cca',
+    const runtime = ['install-patches.sh', 'aawl-shim.so', 'pty-watch.awk', 'throughput-watch.awk', 'tx-trace.sh', 'tx-trace.awk', 'join-watch', 'wl-cca',
       'waa-handshake', 'TOUCHTUNE.ID', 'LAUNCHER.NAME', 'jci-autoupdate', 'aac-hook.bin'];
     if (usbWifi) {
       // The real module when the package was built with it; insmod is doubled.
@@ -492,11 +481,6 @@ unsigned waa_t_start(unsigned h, unsigned si) {
       fs.writeFileSync(path.join(usb, 'WAA-SSH.pub'),
         'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOM1234synthetickeyfortestsonly9876 test@waa\n');
     else if (ssh === 'bad') fs.writeFileSync(path.join(usb, 'WAA-SSH.pub'), 'not-a-key\n');
-    // 1.0.45: the user's hotspot credentials. Quotes, # and a digit run
-    // test the wpa_supplicant.conf quoting and the privacy asserts.
-    if (autoHotspot) fs.writeFileSync(path.join(usb, 'WAA-AUTO-HOTSPOT'), '');
-    if (hotspot === 'good' || (autoHotspot && hotspot === null)) fs.writeFileSync(path.join(usb, 'WAA-HOTSPOT.cred'), HOTSPOT_CRED);
-    else if (hotspot === 'bad') fs.writeFileSync(path.join(usb, 'WAA-HOTSPOT.cred'), 'ssid=x\npsk=short\n');
     for (const rel of ['tmp', 'jci/bds', 'jci/tools', 'jci/sm', 'jci/lib', 'jci/aapa', 'usr/lib', 'usr/bin', 'usr/sbin',
       'sys/class/gpio/DI_TP1056', 'sys/class/gpio/DI_TP1029', 'sys/class/net/wlan0', 'proc', 'dev'])
       fs.mkdirSync(path.join(root, rel), { recursive: true });
@@ -772,12 +756,9 @@ unsigned waa_t_start(unsigned h, unsigned si) {
       fs.closeSync(fs.openSync(path.join(dir, 'fwstat.fifo'), fs.constants.O_WRONLY | fs.constants.O_NONBLOCK));
       await pause(500);
     }
-    // 1.0.55: an automatic hotspot run that joins switches coexistence off
-    // for its first load phase and writes it back on for the second.
-    let leverReport = ''; try { leverReport = fs.readFileSync(path.join(resultBase, runDir, 'report.txt'), 'utf8'); } catch {}
-    if (/^auto_load_coex_set=off$/m.test(leverReport)) assert.equal(fs.readFileSync(coexFile, 'utf8').split('\n')[0], '1', `${mode}: coexistence restored after the load test`);
     // 1.0.56: a late switch writes coexistence back on before the recovery.
-    else if (/^bt_coex_late=off$/m.test(leverReport)) assert.equal(fs.readFileSync(coexFile, 'utf8').split('\n')[0], '1', `${mode}: coexistence restored after the late switch`);
+    let leverReport = ''; try { leverReport = fs.readFileSync(path.join(resultBase, runDir, 'report.txt'), 'utf8'); } catch {}
+    if (/^bt_coex_late=off$/m.test(leverReport)) assert.equal(fs.readFileSync(coexFile, 'utf8').split('\n')[0], '1', `${mode}: coexistence restored after the late switch`);
     else if (coex === 'keep' || coex === 'file') assert.equal(fs.readFileSync(coexFile, 'utf8'), coexStock, `${mode}: coexistence untouched`);
     if (coex === 'off') assert.equal(fs.readFileSync(coexFile, 'utf8').split('\n')[0], '1', `${mode}: coexistence restored`);
 
@@ -859,7 +840,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     assert.equal(s.ethFirewall || false, false, `${mode}: Ethernet firewall rule removed`);
     assert.equal(s.ethAlias || false, false, `${mode}: Ethernet address removed`);
     assert.equal(fs.existsSync(path.join(root, 'tmp/waa-eth')), ethInUse, `${mode}: Ethernet workspace`);
-    // Nothing the hotspot or its lease identifies may reach the USB.
+    // Nothing that identifies the network or phone may reach the USB.
     if (expected !== null) for (const name of fs.readdirSync(path.join(resultBase, runDir)))
       assert.doesNotMatch(fs.readFileSync(path.join(resultBase, runDir, name), 'utf8'),
         /Hot#spot|pa"ss|SECRET|192\.168\.43|02:00:00|02-00-00|AA-test|synthetic/, `${mode}: ${name} is clean`);
@@ -1144,69 +1125,6 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     process.exit(0);
   }
 
-  // Automatic hotspot runs follow OTHER at the Android Auto question
-  // (1.0.52) and have one prompt of their own, then the 1.0.55 speed-test
-  // prompt; the helper performs the discovery and load without AA/BDS restarts. The E2E
-  // fixture deliberately lacks DEBUG_TX support: successful ICMP proves
-  // only the sampled roundtrip link, and must retain the absent TX coverage.
-  const autoReport = await runCase('hotspot-auto', {
-    autoHotspot: true, restartsAapa: 0, restartsBds: 0, expected: 'client-link-ok',
-  });
-  assert.match(autoReport, /^mode=client$/m);
-  assert.match(autoReport, /^client_test=automatic$/m);
-  assert.match(autoReport, /^auto_tx_data=unavailable$/m);
-  const autoCommands = mode => fs.readFileSync(path.join(work, `case-${mode}/commands.jsonl`), 'utf8')
-    .trim().split('\n').filter(Boolean).map(JSON.parse);
-  const autoConfirms = mode => autoCommands(mode).filter(c => c.kind === 'dialog-confirm');
-  const goodAutoCommands = autoCommands('hotspot-auto');
-  assert.equal(autoConfirms('hotspot-auto').length, 3);
-  assert.match(autoConfirms('hotspot-auto')[0].text, /wireless Android Auto test/);
-  assert.match(autoConfirms('hotspot-auto')[1].text, /Test the phone hotspot automatically/);
-  assert.match(autoConfirms('hotspot-auto')[2].text, /iperf2 server[\s\S]*iperf -s -p 5001 -i 1/);
-  // 1.0.55: the car sends twice (coexistence off, then on) with -r.
-  const autoSends = goodAutoCommands.filter(c => c.kind === 'iperf-send');
-  assert.equal(autoSends.length, 2);
-  assert.ok(autoSends.every(c => c.peer === '192.168.43.1' && c.tradeoff), 'load test targets the hotspot router with tradeoff');
-  for (const line of ['auto_load=ran', 'auto_load_rule=ok', 'auto_load_coex_set=off', 'auto_load_coex=ok', 'auto_load_coex_down_n=1',
-    'auto_load_coex_down_stall_s=0', 'auto_load_coex_down_mbps_x10=50', 'auto_load_coex_on=ok', 'auto_load_base=ok', 'auto_levers=off'])
-    assert.ok(autoReport.split('\n').includes(line), `hotspot-auto: ${line}\n${autoReport}`);
-  assert.doesNotMatch(autoReport, /^auto_fw/m);
-  assert.ok(goodAutoCommands.some(c => c.kind === 'wpa_supplicant'));
-  assert.ok(goodAutoCommands.some(c => c.kind === 'ping'));
-  const autoConf = goodAutoCommands.find(c => c.kind === 'wpa-conf');
-  assert.ok(autoConf);
-  assert.match(autoConf.text, /^passive_scan=1$/m);
-  assert.match(autoConf.text, /^\tdisabled=1$/m);
-  assert.match(autoConf.text, /^\tscan_ssid=0$/m);
-  const discovery = goodAutoCommands.findIndex(c => c.kind === 'wpa_cli' && c.args.includes('scan_results'));
-  const enabled = goodAutoCommands.findIndex(c => c.kind === 'wpa_cli' && c.args.includes('enable_network'));
-  assert.ok(discovery >= 0 && enabled > discovery, 'verify visible hotspot before enabling the network');
-  assert.ok(goodAutoCommands.some(c => c.kind === 'ifconfig' && c.args.join(' ') === 'wlan0 0.0.0.0'),
-    'automatic hotspot removes the temporary IP');
-  for (const kind of ['restart-aapa', 'restart-bds', 'hostapd', 'responder', 'bind-shim', 'bind-bds'])
-    assert.ok(!goodAutoCommands.some(c => c.kind === kind), `automatic hotspot never runs ${kind}`);
-  assert.ok(!goodAutoCommands.some(c => c.kind.startsWith('dialog-') && /Phone sends first|Now the car sends/.test(c.text || '')));
-  await runCase('hotspot-auto-cancel', {
-    autoHotspot: true, restartsAapa: 0, restartsBds: 0, expected: 'cancelled',
-  });
-  assert.equal(autoConfirms('hotspot-auto-cancel').length, 2);
-  assert.ok(!autoCommands('hotspot-auto-cancel').some(c =>
-    ['wpa_supplicant', 'ping', 'ifconfig', 'killall', 'hostapd', 'iperf'].includes(c.kind)));
-  await runCase('hotspot-auto-missing', {
-    autoHotspot: true, hotspot: 'missing', restartsAapa: 0, restartsBds: 0,
-    expected: 'hotspot-missing', code: 1,
-  });
-  assert.equal(autoConfirms('hotspot-auto-missing').length, 0);
-  assert.ok(!autoCommands('hotspot-auto-missing').some(c =>
-    ['wpa_supplicant', 'ping', 'ifconfig', 'killall', 'hostapd', 'iperf'].includes(c.kind)));
-  if (hotspotOnly) {
-    const legacy = await runCase('success');
-    for (const line of ['mode=wireless', 'shim_loaded=yes', 'recovery=restored'])
-      assert.ok(legacy.split('\n').includes(line), line);
-    console.log(`# ${checks} targeted hotspot and legacy checks passed; artifacts: ${work}`);
-    process.exit(0);
-  }
-
   // 1.0.59: WAA-FPS-30 (cases from the cloud branch, run in sequence here).
   {
     const etcSha = root => ['aap_system_attributes.xml', 'aap_system_attributes_UCP.xml']
@@ -1303,10 +1221,9 @@ unsigned waa_t_start(unsigned h, unsigned si) {
   assert.ok(hapdDebug.length > 0 && hapdDebug.split(hapdOnce).join('') === '', `hostapd-debug.txt: ${hapdDebug}`);
   assert.doesNotMatch(hapdDebug, /02:00|02-00|AA-test|synthetic|hexdump|PMK|ssid|interface state|random/i);
   // 1.0.45: one service-15 connection, answered in the watch loop; the
-  // responder loop then had nothing to do. No CCA read and no hotspot in
-  // a wireless run.
-  for (const line of ['pty_events=1', 'late_pty_attempts=0', 'late_start_sent=0', 'late_info_responses=0',
-    'hotspot_cred=none'])
+  // responder loop then had nothing to do. No CCA read in a
+  // wireless run.
+  for (const line of ['pty_events=1', 'late_pty_attempts=0', 'late_start_sent=0', 'late_info_responses=0'])
     assert.match(report, new RegExp(`^${line}$`, 'm'), line);
   assert.doesNotMatch(report, /^cca/m);
   assert.match(report, /^pre_joined_secs=[0-9]{1,3}$/m);
@@ -2217,7 +2134,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     else assert.match(report, /^fw_stats_drop=none\nfw_stats_end=ok$/m);
     // 1.0.45: the CCA read comes after the pre pass and before the server.
     for (const line of ['cca=ok', 'cca_status=1', 'cca_ie=16', 'cca_len=4', 'cca_rx_hi=20', 'cca_rx_lo=10',
-      'cca_ed=0', 'cca_recovery=no', 'hotspot_cred=none'])
+      'cca_ed=0', 'cca_recovery=no'])
       assert.match(report, new RegExp(`^${line}$`, 'm'), `${mode}: ${line}`);
     {
       const marks = fs.readFileSync(path.join(dir, 'usb/WAA-STEP5C-RUN1/marks.txt'), 'utf8');
@@ -2298,62 +2215,6 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     restartsBds: 0 });
   assert.match(report, /^ap_cca_force=invalid$/m);
   assert.deepEqual(ccaSets('cca-invalid'), []);
-  // 1.0.45 client mode: WAA-HOTSPOT.cred, OTHER -> WIFI -> HOTSPOT. The
-  // car joins the hotspot with its own wpa_supplicant, takes a lease, and
-  // runs the same two-phase test on that address. No AP, no AA.
-  report = await runCase('client', { hotspot: 'good', restartsAapa: 0, restartsBds: 0 });
-  // The first poll can come before wpa_supplicant is up (unknown), and a
-  // 5 s sample may take one of the states in between.
-  assert.match(report, /^sta_trail=(unknown-)?scanning(-(associating|4way))*-completed$/m);
-  for (const line of ['mode=client', 'hotspot_cred=ok', 'sta_join=completed',
-    'sta_channel=1', 'sta_dhcp=ok', 'cca=ok', 'cca_rx_hi=20', 'fw_stats_pre=ok', 'fw_stats_end=ok',
-    'throughput_server=ready', 'throughput_send=ok', 'throughput_up_samples=1', 'throughput_down_samples=1',
-    'bt_coex=kept', 'recovery=restored'])
-    assert.match(report, new RegExp(`^${line}$`, 'm'), line);
-  assert.doesNotMatch(report, /^(ap_bss|ap_channel|ap_channel_force|ap_edca|ap_rates|shim_loaded)=/m);
-  {
-    const dir = path.join(work, 'case-client');
-    const cmds = fs.readFileSync(path.join(dir, 'commands.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
-    for (const kind of ['hostapd', 'udhcpd', 'bind-shim', 'bind-bds', 'responder'])
-      assert.ok(!cmds.some(c => c.kind === kind), `client: unexpected ${kind}`);
-    // The stock supplicant goes first; ours gets a 0600 config with the
-    // SSID as hex and the passphrase quoted as written.
-    assert.ok(cmds.some(c => c.kind === 'killall'), 'client: stock wpa_supplicant stopped');
-    const conf = cmds.find(c => c.kind === 'wpa-conf');
-    assert.equal(conf.mode, 0o600);
-    assert.match(conf.text, new RegExp(`^\tssid=${Buffer.from('Test "Hot#spot" 9876').toString('hex')}$`, 'm'));
-    assert.match(conf.text, /^\tpsk="pa"ss#word 5432"$/m);
-    assert.match(conf.text, /^\tkey_mgmt=WPA-PSK\n\tproto=RSN\n/m);
-    assert.ok(cmds.some(c => c.kind === 'iperf-send' && c.peer === '192.168.43.1'), 'client: car sends to the hotspot router');
-    assert.ok(cmds.some(c => c.kind === 'iptables' && c.args[0] === '-D' && c.args.includes('5001')), 'client: firewall closed');
-    assert.ok(cmds.some(c => c.kind === 'wlan0-cleared'), 'client: lease address cleared');
-    const marks = fs.readFileSync(path.join(dir, 'usb/WAA-STEP5C-RUN1/marks.txt'), 'utf8');
-    const at = name => marks.indexOf(` ${name}\n`);
-    for (const [a, b] of [['sta-up', 'cca-read'], ['cca-done', 'sta-start'], ['sta-start', 'sta-joined'],
-      ['sta-joined', 'sta-dhcp'], ['sta-dhcp', 'throughput-ready'], ['throughput-ready', 'throughput-send'],
-      ['throughput-end', 'sta-stopped']])
-      assert.ok(at(a) >= 0 && at(a) < at(b), `client: ${a} before ${b} in:\n${marks}`);
-    assert.equal(at('ap-stopped'), -1);
-    const conn = fs.readFileSync(path.join(dir, 'usb/WAA-STEP5C-RUN1/connection-samples.txt'), 'utf8');
-    assert.match(conn, / ap=client associated=(yes|no) /);
-    assert.match(fs.readFileSync(path.join(dir, 'usb/WAA-STEP5C-RUN1/wifi-samples.txt'), 'utf8'),
-      / sta_n=none sta=(unknown|scanning|associating|4way|completed) inactive_s=none conn_s=none /);
-    const samples = fs.readFileSync(path.join(dir, 'usb/WAA-STEP5C-RUN1/throughput-samples.txt'), 'utf8');
-    assert.match(samples, /dir=up .*mbps_x10=100\n.*dir=down .*mbps_x10=50\n$/);
-  }
-  report = await runCase('client-no-join', { hotspot: 'good', restartsAapa: 0, restartsBds: 0, expected: 'client-no-join' });
-  assert.match(report, /^sta_trail=(unknown-)?scanning$/m);
-  for (const line of ['mode=client', 'sta_join=timeout', 'sta_channel=none', 'fw_stats_end=ok', 'recovery=restored'])
-    assert.match(report, new RegExp(`^${line}$`, 'm'), line);
-  assert.doesNotMatch(report, /^(sta_dhcp|throughput_server)=/m);
-  report = await runCase('client-no-dhcp', { hotspot: 'good', restartsAapa: 0, restartsBds: 0, expected: 'client-no-dhcp' });
-  for (const line of ['sta_join=completed', 'sta_dhcp=failed', 'recovery=restored'])
-    assert.match(report, new RegExp(`^${line}$`, 'm'), line);
-  // Without WAA-HOTSPOT.cred the speed prompt never asks (the throughput
-  // cases above); a malformed one stops the run before anything changes.
-  await runCase('hotspot-bad', { testCase: 'client', hotspot: 'bad', expected: 'hotspot-cred', code: 1,
-    restartsAapa: 0, restartsBds: 0 });
-  assert.ok(!confirms('hotspot-bad').length, 'hotspot-bad: no prompt');
   // RUN112: the phone reopens WPP after the session started. The responder
   // loop answers the second service-15 connection.
   report = await runCase('late-wpp', { env: { WAA_QUIET_HOLD_SECS: '6' } });

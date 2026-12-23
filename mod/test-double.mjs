@@ -126,17 +126,13 @@ if (cmd === 'jci-dialog') {
     if (/Install Wireless Android Auto on this car|INSTALL again|Choose INSTALL to turn/.test(text)) process.exit(process.env.STEP5C_MENU === 'install' ? 0 : 1);
     if (text.includes('Remove Wireless Android Auto')) process.exit(process.env.STEP5C_MENU === 'uninstall' ? 0 : 1);
     if (text.includes('Copy the logs from the car')) process.exit(process.env.STEP5C_MENU === 'logs' ? 0 : 1);
-    // 1.0.52: the Android Auto question comes first; these cases answer
-    // OTHER there and reach the automatic hotspot question.
-    if (mode.startsWith('hotspot-auto'))
-      process.exit(text.includes('wireless Android Auto test') || mode === 'hotspot-auto-cancel' ? 1 : 0);
     // Wired cases pass on the wireless test and take the wired recording.
     if (mode.startsWith('wired'))
       process.exit(text.includes('wireless Android Auto test') || text.includes('Test Wi-Fi speed') ? 1 : 0);
-    // Speed and client cases: OTHER, then WIFI (and HOTSPOT), NEXT, SEND;
+    // Speed cases: OTHER, then WIFI, NEXT, SEND;
     // throughput-skip-send declines the car's send.
     if (mode === 'throughput-skip-send' && text.includes('Now the car sends')) process.exit(1);
-    if (mode.startsWith('throughput') || mode.startsWith('client') || mode.startsWith('cca'))
+    if (mode.startsWith('throughput') || mode.startsWith('cca'))
       process.exit(text.includes('wireless Android Auto test') ? 1 : 0);
     process.exit(mode === 'cancel' ? 1 : 0);
     }
@@ -147,108 +143,23 @@ if (cmd === 'jci-dialog') {
   }
 } else if (cmd === 'iperf') {
   if (mode === 'throughput-start-fail') process.exit(1);
-  // The car's server on its AP address or its hotspot lease (client
-  // mode), and from 1.0.45 its client toward the phone: the AP lease or
-  // the hotspot's router. Addresses are synthetic and must stay off the USB.
+  // The car's server on its AP address, and from 1.0.45 its client toward the
+  // phone's lease. Addresses are synthetic and must stay off the USB.
   const a = args.join(' ');
-  const server = /^-s -B (192\.168\.53\.1|192\.168\.43\.50) -p 5001 -i 1 -y C$/.exec(a);
-  // 1.0.55: the automatic hotspot load test adds -r (tradeoff).
-  const client = /^-c (192\.168\.53\.20|192\.168\.43\.1) -p 5001 -t 15 -i 1 -y C( -r)?$/.exec(a);
+  const server = /^-s -B (192\.168\.53\.1) -p 5001 -i 1 -y C$/.exec(a);
+  const client = /^-c (192\.168\.53\.20) -p 5001 -t 15 -i 1 -y C$/.exec(a);
   if (client) {
-    const car = client[1] === '192.168.43.1' ? '192.168.43.50' : '192.168.53.1';
-    log('iperf-send', { peer: client[1], tradeoff: !!client[2] });
+    log('iperf-send', { peer: client[1] });
     if (mode !== 'throughput-empty')
-      process.stdout.write(`20261014010210,${car},43001,${client[1]},5001,4,0.0-1.0,625000,5000000\n`);
+      process.stdout.write(`20261014010210,192.168.53.1,43001,${client[1]},5001,4,0.0-1.0,625000,5000000\n`);
     process.exit(0);
   }
   if (!server) throw new Error('Bad throughput server arguments');
   const s = state(); s.iperf = true; save(s);
-  const phone = server[1] === '192.168.43.50' ? '192.168.43.1' : '192.168.53.20';
   if (mode !== 'throughput-empty') process.stdout.write(
-    `20261014010203,${server[1]},5001,${phone},43000,3,0.0-1.0,1250000,10000000\n`);
+    `20261014010203,${server[1]},5001,192.168.53.20,43000,3,0.0-1.0,1250000,10000000\n`);
   process.on('SIGTERM', () => { const s=state(); s.iperf=false; save(s); process.exit(0); });
   setInterval(() => {}, 1000);
-} else if (cmd === 'wpa_supplicant') {
-  // Client mode (1.0.45): the car's own wpa_supplicant on wlan0, as NMS
-  // starts it. Like the real one, own the control socket wpa_cli uses.
-  // The automatic hotspot test (1.0.51) also logs events with -f <file>.
-  const conf = args[5];
-  const auto = mode.startsWith('hotspot-auto');
-  if (args.slice(0, 5).join(' ') !== '-i wlan0 -D nl80211 -c' || args.length !== (auto ? 8 : 6) ||
-    (auto && (args[6] !== '-f' || path.dirname(args[7]) !== path.dirname(conf)))) throw new Error('Bad wpa_supplicant arguments');
-  if (auto) fs.writeFileSync(args[7], '');
-  const text = fs.readFileSync(conf, 'utf8');
-  log('wpa-conf', { mode: fs.statSync(conf).mode & 0o777, text });
-  const ctrl = /^ctrl_interface=(.*)$/m.exec(text)?.[1];
-  fs.mkdirSync(ctrl, { recursive: true });
-  net.createServer().on('error', () => {}).listen(path.join(ctrl, 'wlan0'));
-  const s = state(); s.wpa = true; save(s);
-  process.on('SIGTERM', () => { const t = state(); t.wpa = false; save(t); process.exit(0); });
-  setInterval(() => {}, 1000);
-} else if (cmd === 'wpa_cli') {
-  // `wpa_cli -p DIR -i wlan0 status` while wpa_supplicant runs: SCANNING,
-  // ASSOCIATING, 4WAY_HANDSHAKE, then COMPLETED on 2412 MHz (client), or
-  // SCANNING throughout (client-no-join). The network's identifiers are
-  // synthetic and must never reach the USB; only state tokens and the
-  // channel may.
-  if (args.slice(0, 4).join(' ') !== `-p ${args[1]} -i wlan0` || !state().wpa) process.exit(1);
-  const request = args.slice(4);
-  if (mode.startsWith('hotspot-auto')) {
-    if (request[0] === 'ping') { console.log('PONG'); process.exit(0); }
-    if (request[0] === 'scan') { console.log('OK'); process.exit(0); }
-    if (request[0] === 'scan_results') {
-      console.log('bssid / frequency / signal level / flags / ssid');
-      console.log('02:00:00:00:00:07\t2462\t-38\t[WPA2-PSK-CCMP][ESS]\tTest \\"Hot#spot\\" 9876');
-      process.exit(0);
-    }
-    if (request[0] === 'set_network') {
-      if (request[1] !== '0' || !request[2] || !request[3]) throw new Error('Bad auto set_network arguments');
-      console.log('OK'); process.exit(0);
-    }
-    if (request[0] === 'enable_network') {
-      if (request[1] !== '0') throw new Error('Bad auto enable_network arguments');
-      fs.writeFileSync(path.join(dir, 'auto-network-enabled'), '');
-      console.log('OK'); process.exit(0);
-    }
-    if (request[0] !== 'status') throw new Error(`Unexpected auto wpa_cli command: ${request}`);
-    const st = fs.existsSync(path.join(dir, 'auto-network-enabled')) ? 'COMPLETED' : 'SCANNING';
-    console.log([`wpa_state=${st}`, 'freq=2462', 'ssid=Test SECRET hotspot',
-      'bssid=02:00:00:00:00:07', 'key_mgmt=WPA2-PSK', 'pairwise_cipher=CCMP',
-      'ip_address=192.168.43.50'].join('\n'));
-    process.exit(0);
-  }
-  if (request.join(' ') !== 'status') throw new Error('Unexpected legacy wpa_cli command');
-  const counter = path.join(dir, 'wpa_cli.calls');
-  const calls = fs.existsSync(counter) ? Number(fs.readFileSync(counter, 'utf8')) : 0;
-  fs.writeFileSync(counter, String(calls + 1));
-  const states = mode === 'client-no-join' ? ['SCANNING'] : ['SCANNING', 'ASSOCIATING', '4WAY_HANDSHAKE', 'COMPLETED'];
-  const st = states[Math.min(calls, states.length - 1)];
-  console.log([...(st === 'COMPLETED' ? ['bssid=02:00:00:00:00:07', 'freq=2412', 'ssid=Test SECRET hotspot',
-    'id=0', 'mode=station', 'pairwise_cipher=CCMP', 'key_mgmt=WPA2-PSK'] : []),
-  `wpa_state=${st}`, ...(st === 'COMPLETED' ? ['ip_address=192.168.43.50'] : []),
-  'address=02:00:00:00:00:01', 'uuid=12345678-SECRET'].join('\n'));
-} else if (cmd === 'ping') {
-  // Never execute the host's network tools from the deployment harness.
-  if (!mode.startsWith('hotspot-auto')) throw new Error('Unexpected ping outside automatic hotspot test');
-  if (args.includes('-i') || args.includes('-f')) throw new Error('CMU BusyBox ping has no -i/-f');
-  if (!args.includes('-I') || args[args.indexOf('-I') + 1] !== 'wlan0') throw new Error('Ping must use wlan0');
-  if (args.at(-1) !== '192.168.43.1') throw new Error('Ping must use the leased gateway');
-  const count = args.includes('-c') ? Number(args[args.indexOf('-c') + 1]) : 5;
-  if (!Number.isSafeInteger(count) || count < 1 || count > 30) throw new Error('Unbounded ping');
-  console.log('PING 192.168.43.1 (192.168.43.1): 1024 data bytes');
-  for (let i = 0; i < count; i++) console.log(`1032 bytes from 192.168.43.1: seq=${i} ttl=64 time=0.6 ms`);
-  console.log(`--- 192.168.43.1 ping statistics ---\n${count} packets transmitted, ${count} packets received, 0% packet loss`);
-  console.log('round-trip min/avg/max = 0.4/0.6/0.8 ms');
-} else if (cmd === 'udhcpc') {
-  // BusyBox udhcpc in the foreground, once: its event script gets
-  // deconfig, then bound with the hotspot's (synthetic) lease.
-  const script = args[args.length - 1];
-  if (args.join(' ') !== `-i wlan0 -f -q -n -t 5 -T 3 -s ${script}`) throw new Error('Bad udhcpc arguments');
-  log('udhcpc');
-  if (mode === 'client-no-dhcp') process.exit(1);
-  execFileSync(script, ['deconfig'], { env: { ...process.env, interface: 'wlan0' } });
-  execFileSync(script, ['bound'], { env: { ...process.env, interface: 'wlan0', ip: '192.168.43.50',
-    subnet: '255.255.255.0', router: '192.168.43.1 192.168.43.2', dns: '192.168.43.1', lease: '3600' } });
 } else if (cmd === 'wl-cca') {
   // The CCA testmode read (1.0.45). cca-fail: the firmware rejected the
   // interrogate (-EIO) and the driver logged a recovery (see dmesg).
