@@ -150,7 +150,7 @@ const T = {
     stub('bin/ifconfig', `echo "ifconfig $*" >> ${calls}`); stub('bin/insmod', `echo "insmod $*" >> ${calls}`); stub('bin/ssh-keygen', `echo k > ${c.r}/tmp/waa-eth/hostkey`);
     stub('bin/iptables', `case "$1" in -nL) cat ${fw} 2>/dev/null;; -I) echo dpt:36001 >> ${fw};; -D) rm -f ${fw};; esac`); stub('usr/sbin/sshd', `echo $$ >> ${c.r}/sshd-pids; exec sleep 100`);
     c.env.PATH = `${bin}:${process.env.PATH}`; c.env.PWD = c.r;
-    const net = path.join(c.r, 'sys/class/net/eth1/device'), eth = on => { fs.rmSync(path.dirname(net), { recursive: true, force: true }); if (on) { fs.mkdirSync(net, { recursive: true }); fs.symlinkSync('../../../bus/usb/drivers/asix', path.join(net, 'driver')); } };
+    const net = path.join(c.r, 'sys/class/net/eth1/device'), eth = (on, drv = 'asix') => { fs.rmSync(path.dirname(net), { recursive: true, force: true }); if (on) { fs.mkdirSync(net, { recursive: true }); fs.symlinkSync(`../../../bus/usb/drivers/${drv}`, path.join(net, 'driver')); } };
     const pids = () => read(path.join(c.r, 'sshd-pids')).split('\n').filter(Boolean).map(Number), W = path.join(c.r, 'tmp/waa-eth'), live = p => { try { process.kill(p, 0); return true; } catch { return false; } };
     fs.writeFileSync(`${c.D}/payload/boot.sh`, 'exit 1\n'); fs.writeFileSync(`${c.D}/disabled`, '');
     R(); await until(() => /insmod .*asix/.test(read(calls)), 'modules'); assert.equal(pids().length, 0);
@@ -159,7 +159,9 @@ const T = {
     process.kill(pids()[0], 'SIGKILL'); await until(() => pids().length === 2, 'sshd restarted');
     assert.equal((await c.sh([`${c.D}/payload/resident.sh`, 'uninstall'])).out, 'uninstalled'); assert.equal(c.hook(), STOCK); assert.ok(!fs.existsSync(c.D)); await pause(2500); assert.ok(live(pids()[1]), 'still connected after uninstall');
     eth(false); await until(() => !fs.existsSync(W) && !read(fw), 'cleaned up'); assert.ok(!live(pids()[1]));
-    fs.mkdirSync(W); eth(true); await pause(2500); assert.equal(pids().length, 2, "a stick session's SSH is left alone"); assert.deepEqual(fs.readdirSync(W), []);
+    await until(() => /insmod .*cdc_ncm/.test(read(calls)), 'cdc_ncm last'); assert.ok(read(calls).indexOf('cdc_ether.ko') < read(calls).indexOf('cdc_ncm.ko')); assert.equal(read(calls).split('cdc_ncm.ko').length, 2, 'loaded once');
+    eth(true, 'cdc_ncm'); await until(() => pids().length === 3 && read(fw), 'cdc_ncm adapter'); eth(false); await until(() => !fs.existsSync(W), 'cleaned up again');
+    fs.mkdirSync(W); eth(true); await pause(2500); assert.equal(pids().length, 3, "a stick session's SSH is left alone"); assert.deepEqual(fs.readdirSync(W), []);
   },
   async 'the boot hook starts rescue and the mod separately'(k) {
     const c = k(car()), P = '/tmp/mnt/data_persist/waa/payload', h = fs.readFileSync(path.join(payload, 'stage_gap2.hooked.sh'), 'utf8'); assert.ok(h.includes(P));

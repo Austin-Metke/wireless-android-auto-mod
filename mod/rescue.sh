@@ -23,22 +23,29 @@ K=$R/tmp/waa-rescue.lock/key
 ( umask 077; cat "$KEY" > "$K" )
 IF= PID= MINE=0 LOADED=0
 pick() {
-    local d v
-    for d in "$R"/sys/class/net/*; do
-        v=$(readlink "$d/device/driver" 2>/dev/null) || continue
-        case "${v##*/}" in asix|cdc_ether) IF=${d##*/}; [ "${#IF}" -gt 11 ] || return 0 ;; esac
+    local d v want
+    for want in asix cdc_ether cdc_ncm; do
+        for d in "$R"/sys/class/net/*; do
+            v=$(readlink "$d/device/driver" 2>/dev/null) || continue
+            [ "${v##*/}" = "$want" ] || continue
+            IF=${d##*/}
+            [ "${#IF}" -gt 11 ] || return 0
+        done
     done
     IF=
     return 1
 }
-# The car normally loads these itself. Only once, and not during its startup.
+# The car loads usbnet and asix itself. The rest once, not during its startup,
+# and cdc_ncm only when the others found nothing: Mazda's MirrorLink rule runs
+# its own network setup on such adapters.
 load() {
     local up rest m
-    [ "$LOADED" = 0 ] || return 0
+    [ "$LOADED" -lt 4 ] || return 0
     read -r up rest < "$R/proc/uptime"
     [ "${up%%.*}" -ge 60 ] || return 0
-    LOADED=1
-    for m in usbnet asix cdc_ether; do
+    LOADED=$((LOADED + 1))
+    case "$LOADED" in 1) set -- usbnet asix cdc_ether ;; 4) set -- cdc_ncm ;; *) return 0 ;; esac
+    for m in "$@"; do
         grep -q "^$m " "$R/proc/modules" 2>/dev/null || insmod "$MODS/$m.ko" >/dev/null 2>&1
     done
 }

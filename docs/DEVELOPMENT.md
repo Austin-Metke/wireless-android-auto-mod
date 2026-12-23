@@ -49,7 +49,7 @@ The tests emulate the car's programs. They cannot show how the hardware behaves.
 ## Rescue over SSH
 
 With `ethernet_ssh = on` and your public key as `WAA-SSH.pub` on the stick, INSTALL
-also sets up SSH over a USB Ethernet adapter (`asix` or `cdc_ether` driver). It is
+also sets up SSH over a USB Ethernet adapter (`asix`, `cdc_ether` or `cdc_ncm` driver). It is
 started separately from the mod. Test it right after installing, before you need it.
 
 1. Unplug the dongle, plug in the adapter and restart the car. Wait two minutes.
