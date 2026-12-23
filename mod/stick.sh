@@ -985,7 +985,7 @@ verify_payload() {
     # 19 with the dongle driver, which WAA-USB-WIFI requires, and the
     # permanent install's five files.
     case "$seen" in *'|8821au.ko|'*) [ "$count" = 19 ] || return 1 ;;
-        *) [ "$count" = 14 ] && [ "$USBWIFI" = 0 ] || return 1 ;; esac
+        *) [ "$count" = 13 ] && [ "$USBWIFI" = 0 ] || return 1 ;; esac
     [ -n "$SHIM_SHA256" ]
 }
 # Process name to PID via /proc/N/comm, using the shell's read (no fork per PID).
