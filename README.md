@@ -35,7 +35,7 @@ The dongle stays in the car's USB port
 |---|---|---|
 | `wifi_band` | `5` or `2.4` | `5` |
 | `touch` | `off`, `parked`, `driving` (see [Safety](#safety)) | `driving` |
-| `ethernet_ssh` | `off`, `on` (troubleshooting, **RUN ONCE** only) | `off` |
+| `ethernet_ssh` | `off`, `on` (troubleshooting, see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#rescue-over-ssh)) | `off` |
 | `logs` | `off`, `on` (last three sessions, at most 6 MB) | `off` |
 | `crash_log` | `off`, `on` (see [Problems](#problems)) | `off` |
 

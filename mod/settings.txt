@@ -11,7 +11,7 @@ wifi_band = 5
 touch = driving
 
 # SSH over a USB Ethernet adapter, for troubleshooting: off or on
-# (needs your public key in WAA-SSH.pub)
+# (needs your public key in WAA-SSH.pub; INSTALL refuses without it)
 ethernet_ssh = off
 
 # Keep a small log on the car that survives a reboot, to find out why one

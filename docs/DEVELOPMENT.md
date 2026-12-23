@@ -3,7 +3,7 @@
 | Folder | Contents |
 |---|---|
 | `mod/` | `stick.sh` (the script the car runs), `shim.c` and `touch.h` (wrapper library), `responder.c` (Bluetooth handshake), helpers, packager and tests |
-| `mod/resident.sh`, `boot.sh`, `stage_gap2.hooked.sh` | Permanent install: installer and uninstaller, supervisor at boot, startup hook |
+| `mod/resident.sh`, `boot.sh`, `rescue.sh`, `stage_gap2.hooked.sh` | Permanent install: installer and uninstaller, supervisor at boot, rescue SSH, startup hook |
 | `launcher/` | Unmodified TouchTune launcher files, checked by hash |
 | `driver/` | Dongle driver build |
 
@@ -45,3 +45,19 @@ The tests emulate the car's programs. They cannot show how the hardware behaves.
 3. Publish the ZIP, its SHA-256 and the driver-source archive **together**. The
    GPL-2.0 requires the driver's complete source.
 4. Never publish Mazda firmware or files taken from it.
+
+## Rescue over SSH
+
+With `ethernet_ssh = on` and your public key as `WAA-SSH.pub` on the stick, INSTALL
+also sets up SSH over a USB Ethernet adapter (`asix` or `cdc_ether` driver). It is
+started separately from the mod. Test it right after installing, before you need it.
+
+1. Unplug the dongle, plug in the adapter and restart the car. Wait two minutes.
+2. Give the computer's Ethernet port the address `192.168.77.2`, netmask
+   `255.255.255.0`.
+3. `ssh -p 36001 root@192.168.77.1`
+4. To remove the mod: `sh /tmp/mnt/data_persist/waa/payload/resident.sh uninstall`,
+   then restart the car.
+
+It cannot help if the car stops before its startup scripts run, or if the data
+partition is not mounted.

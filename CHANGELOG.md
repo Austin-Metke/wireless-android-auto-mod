@@ -10,6 +10,8 @@
   reboot of the head unit no longer erases it.
 - `settings.txt` now comes with `touch = driving`. Set `parked` or `off` to keep
   Mazda's touch lockout.
+- `ethernet_ssh = on` now also works with **INSTALL**: SSH over a USB Ethernet
+  adapter, started separately from the mod so it can be used to remove it.
 - Removed the developer test that connected the car to the phone's hotspot.
 
 ## 1.3.0
