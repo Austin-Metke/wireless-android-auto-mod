@@ -7,7 +7,7 @@ itself every time you start the car. You can uninstall it at any time.
 - Installs once. No USB stick needed afterwards.
 - Wireless video and sound over 5 GHz Wi-Fi, with 2.4 GHz as the fallback
 - Touchscreen control in Android Auto, parked or driving
-- Uninstalling puts the original system file back exactly as it was
+- Uninstalling puts the original system file back
 
 **Compatibility:** firmware 74.00.324A. It has only been run on a 2016 Mazda CX-5.
 
@@ -22,14 +22,13 @@ Independent project. Not affiliated with Mazda, Google or TouchTune.
 | Dongle | USB Wi-Fi with a Realtek RTL8811AU or RTL8821AU chip. No other chip works. |
 | USB stick | FAT32, MBR. Only for installing, changing settings and uninstalling. |
 
-The dongle stays in the car's USB port. It uses US Wi-Fi channels, so the mod is for
-use in the United States.
+The dongle stays in the car's USB port
 
 ## Install
 
 1. Download the mod's ZIP from the
    [Releases page](https://github.com/Austin-Metke/wireless-android-auto-mod/releases)
-   and extract it straight onto the stick, not into a folder. Include the oddly named `.up` file: it starts the mod. Never type its name into a terminal.
+   and extract it straight onto the stick, not into a folder
 2. If you like, change `settings.txt`:
 
 | Setting | Values | Default |
@@ -44,7 +43,7 @@ use in the United States.
 4. Insert the stick and choose **INSTALL**. (**RUN ONCE** starts the mod for one
    drive without installing anything.)
 5. When the screen says it is installed, swap the stick for the dongle and restart
-   the car.
+   the headunit.
 
 ## Use
 
@@ -60,11 +59,10 @@ for a moment while the mod starts.
 
 1. Park, start the car, wait two minutes and unplug the dongle.
 2. Insert the stick and choose **UNINSTALL**.
-3. When the screen says it is removed, restart the car.
+3. When the screen says it is removed, restart the headunit.
 
 This restores the original startup file, checks it, and deletes the mod and its Wi-Fi
-password from the car. Uninstall before a Mazda software update, a dealer visit or
-selling the car. A factory reset may not remove the mod.
+password from the car. A factory reset may not remove the mod.
 
 ## Safety
 
