@@ -7,7 +7,7 @@
 # it the Wi-Fi info, so no userspace listener is started. No phone payload is
 # logged; credentials travel only through mode-0600 runtime files.
 
-WAA_STEP5C_VERSION=1.3.2
+WAA_STEP5C_VERSION=1.4.0
 TEST=${WAA_TEST_MODE:-0}
 if [ "$TEST" = 1 ]; then
     case "${WAA_ROOT:-}" in /*) ;; *) exit 1 ;; esac
@@ -82,7 +82,7 @@ SETTINGS="$USB/settings.txt"
 # unplugged or the car is switched off.
 RESIDENT=${WAA_RESIDENT:-0}
 RESIDENT_DIR="$WAA_ROOT/tmp/mnt/data_persist/waa"
-SETTINGS_ON=0 SET_BAND=5 SET_TOUCH=off SET_ETH=off SET_CRASH=off SET_BAD=
+SETTINGS_ON=0 SET_BAND=5 SET_TOUCH=off SET_ETH=off SET_CRASH=off SET_TAIL=on SET_BAD=
 settings_read() {
     local line key val n=0 tab cr
     [ -f "$SETTINGS" ] && [ ! -L "$SETTINGS" ] || return 0
@@ -103,6 +103,7 @@ settings_read() {
             touch=off|touch=parked|touch=driving) SET_TOUCH=$val ;;
             ethernet_ssh=off|ethernet_ssh=on) SET_ETH=$val ;;
             crash_log=off|crash_log=on) SET_CRASH=$val ;;
+            voice_tail=off|voice_tail=on) SET_TAIL=$val ;;
             logs=off|logs=on) ;; # read by boot.sh
             *) SET_BAD="${SET_BAD:+$SET_BAD, }$n"
                 case "$key" in wifi_band) SET_BAND=5 ;; touch) SET_TOUCH=off ;; ethernet_ssh) SET_ETH=off ;; crash_log) SET_CRASH=off ;; esac ;;
@@ -2464,6 +2465,11 @@ flush_diag() {
 FAST_MIN=${WAA_FAST_MIN:-60}
 FAST_RESTART=${WAA_FAST_RESTART:-80}
 [ "$RESIDENT" = 1 ] && [ "${WAA_SLOW_START:-0}" = 0 ] && FAST=1 || FAST=0
+# 1.4.0: the service manager (sm -e) writes each of its commands to this file at
+# once. This one appears only when no service of the car is still starting, which
+# is what the restart at 49 s ran into. Seen in Mazda's binary, not yet in a run.
+SM_EVENTS="$WAA_ROOT/tmp/smevents.txt"
+sm_running() { grep -q SM_SERVER_CMD_RUNNING "$SM_EVENTS" 2>/dev/null; }
 up_now() { local u rest; read -r u rest < "$WAA_ROOT/proc/uptime"; echo "${u%%.*}"; }
 services_up() {
     proc_pid "$AAPA" >/dev/null && proc_pid aap_service >/dev/null && first_pid bds >/dev/null &&
@@ -2471,7 +2477,13 @@ services_up() {
 }
 services_settled() {
     [ "$FAST" = 1 ] || return 0
-    while [ "$(up_now)" -lt "$FAST_RESTART" ]; do sleep 1; done
+    while :; do
+        if sm_running; then kv start_signal sm-running; sleep 3; break; fi
+        if [ "$(up_now)" -ge "$FAST_RESTART" ] && [ ! -f "$SM_EVENTS" ]; then kv start_signal no-file; break; fi
+        # Still starting: the old limit decides.
+        if [ "$(up_now)" -ge "$UPTIME_MIN" ]; then kv start_signal late; break; fi
+        sleep 1
+    done
     if [ "$(proc_pid "$AAPA")" != "$AAPA_PID" ] || [ "$(proc_pid aap_service)" != "$SVC_PID" ] || [ "$(first_pid bds)" != "$BDS_PID" ]; then
         kv fast_start unsettled
         while [ "$(up_now)" -lt "$UPTIME_MIN" ]; do sleep 1; done
@@ -2485,7 +2497,7 @@ wait_boot() {
     local deadline now
     if [ "$FAST" = 1 ]; then
         while [ "$(up_now)" -lt "$UPTIME_MIN" ]; do
-            [ "$(up_now)" -lt "$FAST_MIN" ] || ! services_up || return 0
+            { [ "$(up_now)" -ge "$FAST_MIN" ] || sm_running; } && services_up && return 0
             sleep 1
         done
     fi
@@ -2803,6 +2815,35 @@ aap_tmo_write() {
         [ "$1" = 3 ] && w=${w#*:} || w=${w%:*}
         svc_put "$SVC_PID" "$a" "$w"
     done
+}
+# 1.4.0: Mazda gives the audio channel back 200 ms (guidance) or 500 ms (voice)
+# after the phone's stop message, while the end of the sentence may still be
+# playing. In AudioManager::StartDelayStreamStopTimer (blmjciaapa.so) the guidance
+# case is pointed at the voice constant, and that becomes 999 ms. Music keeps its
+# 200 ms. Memory of the running jciAAPA only: its next restart is stock again.
+VT_LDR=0xade50 VT_NS=0xae01c
+vt_read() { dd if="$WAA_ROOT/proc/$1/mem" bs=4 skip=$(($2 * 1024 + $3 / 4)) count=1 2>/dev/null | od -An -tx1 | tr -d ' \n'; }
+vt_write() { printf "$4" | dd of="$WAA_ROOT/proc/$1/mem" bs=4 seek=$(($2 * 1024 + $3 / 4)) count=1 conv=notrunc 2>/dev/null; }
+voice_tail_apply() {
+    local pid base
+    [ "$SET_TAIL" = on ] || { kv voice_tail off; return 0; }
+    pid=$(proc_pid "$AAPA") || { kv voice_tail no-process; return 0; }
+    base=$(awk '$2 == "r-xp" && $3 == "00000000" && $NF ~ /\/blmjciaapa\.so$/ { sub(/-.*/, "", $1); print $1; exit }' "$WAA_ROOT/proc/$pid/maps" 2>/dev/null)
+    case "$base" in *[!0-9a-f]*|????|???|??|?|'') kv voice_tail no-map; return 0 ;; esac
+    # In pages: the shell counts in 32 bits with a sign.
+    base=0x${base%???}
+    [ "$(vt_read "$pid" "$base" "$VT_LDR"):$(vt_read "$pid" "$base" "$VT_NS")" = c0319fe5:0065cd1d ] ||
+        { kv voice_tail mismatch; return 0; }
+    # The constant first: each step alone leaves working code.
+    vt_write "$pid" "$base" "$VT_NS" '\300\207\213\073'
+    [ "$(vt_read "$pid" "$base" "$VT_NS")" = c0878b3b ] && vt_write "$pid" "$base" "$VT_LDR" '\304\061\237\345'
+    if [ "$(vt_read "$pid" "$base" "$VT_LDR"):$(vt_read "$pid" "$base" "$VT_NS")" = c4319fe5:c0878b3b ]; then
+        kv voice_tail 999ms
+    else
+        vt_write "$pid" "$base" "$VT_LDR" '\300\061\237\345'
+        vt_write "$pid" "$base" "$VT_NS" '\000\145\315\035'
+        kv voice_tail write-fail
+    fi
 }
 aap_timeouts_apply() {
     if ! flag WAA-AAP-TIMEOUTS; then
@@ -4731,6 +4772,7 @@ shim_up wireless
 # across the jciAAPA restart, and no session can start before the BDS
 # responder below.
 aac_hook_apply
+voice_tail_apply
 
 # --- BDS service 15 + handshake responder (step-4 service, no TCP listener:
 # aap_service owns TCP 5288 once the shim passes it the Wi-Fi info) ---

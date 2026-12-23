@@ -22,3 +22,7 @@ crash_log = off
 # Keep detailed logs of the last three sessions on the car: off or on.
 # At most 6 MB. SAVE LOGS copies them to the stick.
 logs = off
+
+# Let voice replies finish: on or off. on keeps the audio channel open for about
+# a second after a reply or a direction, so its last word is not cut off.
+voice_tail = on

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.0
+
+- Installed: starts as soon as the car's service manager reports that everything
+  is running, instead of at 80 seconds.
+- `voice_tail = on` keeps the audio channel open for about a second after a voice
+  reply or a direction, so that its last word is not cut off.
+
 ## 1.3.2
 - Fixes the missing picture after the phone reconnects, for example after switching
   the car off and quickly on. Mazda's video player stayed locked, so only the music
