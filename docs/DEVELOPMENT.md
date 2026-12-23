@@ -55,7 +55,7 @@ started separately from the mod. Test it right after installing, before you need
 1. Unplug the dongle, plug in the adapter and restart the car. Wait two minutes.
 2. Give the computer's Ethernet port the address `192.168.77.2`, netmask
    `255.255.255.0`.
-3. `ssh -p 36001 root@192.168.77.1`
+3. `ssh -p 36001 cmu@192.168.77.1` (the car's root account is named `cmu`)
 4. To remove the mod: `sh /tmp/mnt/data_persist/waa/payload/resident.sh uninstall`,
    then restart the car.
 
