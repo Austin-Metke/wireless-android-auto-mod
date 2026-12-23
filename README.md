@@ -50,8 +50,8 @@ use in the United States.
 ## Use
 
 Start the car with the dongle plugged in and the phone's Bluetooth and Wi-Fi on.
-Android Auto appears about one and a half to two minutes later. Bluetooth may drop for a moment while
-the mod starts.
+Android Auto appears about one and a half to two minutes later. Bluetooth may drop
+for a moment while the mod starts.
 
 - **To skip it for a drive:** unplug the dongle before you start the car.
 - **To stop it during a drive:** unplug the dongle. Plug it back in to start again.
@@ -71,7 +71,8 @@ selling the car. A factory reset may not remove the mod.
 
 - Install and uninstall while parked. Do not turn the car off during either.
 - The mod changes a system file that runs at startup. As with any such change, a fault
-  could stop the head unit from starting normally.
+  could stop the head unit from starting normally. There is no proven way to recover
+  one that no longer starts.
 - It starts only if the firmware, its own files and the dongle all check out. After
   repeated failed starts it turns itself off.
 - `touch = driving` lifts Mazda's touch lockout for **the whole screen**, menus
@@ -92,7 +93,8 @@ selling the car. A factory reset may not remove the mod.
 | Android Auto does not appear | Wait three minutes: after a failed start the mod waits longer. Check that the dongle is pushed in and has a supported chip, and that the phone's Bluetooth and Wi-Fi are on. |
 | It still does not appear | The mod may have turned itself off. Choose **INSTALL** again. |
 | The connection is unstable | Set `wifi_band = 2.4`. |
-| The session ended after the dongle came loose | Push the dongle in firmly and restart the car. |
+| The session ended after the dongle came loose | Push the dongle in firmly and give it two or three minutes. If nothing happens, restart the car. |
+| The screen is black after switching the car off and on | Wait three minutes, then restart the car. Please report it in an issue. |
 | Music stays silent after a Gemini question | Restart the car. |
 | The head unit restarts during a session | Set `crash_log = on`. If it happens again, choose **SAVE LOGS** and attach the newest file in `logs` to an issue. |
 
