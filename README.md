@@ -28,7 +28,8 @@ The dongle stays in the car's USB port
 
 1. Download the mod's ZIP from the
    [Releases page](https://github.com/Austin-Metke/wireless-android-auto-mod/releases)
-   and extract it straight onto the stick, not into a folder
+   and extract it straight onto the stick, not into a folder. Use a computer: some
+   phone apps cut off the long name of the `.up` file, and the mod then does not start.
 2. If you like, change `settings.txt`:
 
 | Setting | Values | Default |
@@ -85,7 +86,7 @@ password from the car. A factory reset may not remove the mod.
 
 | You see | Try |
 |---|---|
-| No dialog | Files must be at the top of the stick, `.up` file included. Remove other USB storage. |
+| No dialog | Files must be at the top of the stick, `.up` file included, and its name must end in `sh $I).up`. If not, extract the ZIP again on a computer. Remove other USB storage. |
 | "Requires firmware..." | Your version is not supported. |
 | "settings.txt line N not understood" | Fix that line. The default was used, except for `touch`, which stays off. |
 | Android Auto does not appear | Wait three minutes: after a failed start the mod waits longer. Check that the dongle is pushed in and has a supported chip, and that the phone's Bluetooth and Wi-Fi are on. |
