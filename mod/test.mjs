@@ -895,7 +895,8 @@ unsigned waa_t_start(unsigned h, unsigned si) {
   }
 
   // ---- 1.1.0: USB Wi-Fi dongle (WAA-USB-WIFI), stick and dongle taking turns ----
-  {
+  if (process.env.WAA_TEST_SKIP_USBWIFI === '1' && !usbwifiOnly) console.log('# usbwifi SKIPPED (WAA_TEST_SKIP_USBWIFI=1): run --usbwifi-only too');
+  else {
     const caseFile = (m, rel) => path.join(work, `case-${m}`, rel);
     const caseCmds = m => fs.readFileSync(caseFile(m, 'commands.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
     const lastPopup = m => caseCmds(m).filter(c => c.kind === 'dialog-open').at(-1).text;
