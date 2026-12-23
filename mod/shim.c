@@ -128,7 +128,7 @@ long times(void *);
 #define TOUCH_DRIVING_PATH "/tmp/waa-aawl/touch-driving"
 #define ATTR_TOUCH_PATH "/tmp/waa-aawl/attributes_touch.xml"
 #define TOUCH_DEV_PATH "/dev/input/filtered-touchscreen0"
-#define SHIM_VERSION "1.3.0"
+#define SHIM_VERSION "1.3.1"
 #define CREATE_LOG_LIMIT 8
 #define CERT_LOG_LIMIT 8
 /* Package build date as UTC seconds (build.mjs stamps this from

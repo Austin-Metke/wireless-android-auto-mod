@@ -1,5 +1,6 @@
 #!/usr/bin/node
 // Car-facing command doubles. Only step5c/test.mjs places these on PATH.
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
@@ -478,6 +479,11 @@ if (cmd === 'jci-dialog') {
     console.log('      string "org.freedesktop.DBus"\n      string "com.jci.bds"');
     if (fs.existsSync(path.join(root, 'proc', String(s.aapaPid)))) console.log('      string "com.jci.aapa"');
     console.log('   ]');
+  } else if (args.includes('com.jci.aapa.NotifyDeviceConnection')) {
+    // 1.3.1: leaves Mazda's Android Auto screen. Only this exact call counts.
+    assert.deepEqual(args, ['--session', '--type=signal', '/com/jci/aapa', 'com.jci.aapa.NotifyDeviceConnection', 'boolean:false']);
+    assert.equal(process.env.DBUS_SESSION_BUS_ADDRESS, 'unix:path=/tmp/dbus_hmi_socket');
+    log('aa-leave', { aapa: fs.existsSync(path.join(root, 'proc', String(s.aapaPid))) });
   } else if (args.includes('com.jci.aapa.MDSettingModeData')) {
     log('hmi-mode', {
       dest: args.includes('--dest=com.jci.aapa'),
@@ -601,7 +607,7 @@ if (cmd === 'jci-dialog') {
         // behind. Post-create lines (update_info and later) arrive only via
         // the waa-handshake branch below, in the real order: nothing the
         // phone has not done yet is visible before the handshake runs.
-        const status = ['shim=1.3.0'];
+        const status = ['shim=1.3.1'];
         if (fs.existsSync(path.join(aawl, 'touch'))) status.push('touch=on');
         if (mode === 'stock-missing') status.push('load=dlopen-failed');
         else {

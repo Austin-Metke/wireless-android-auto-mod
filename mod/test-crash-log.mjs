@@ -26,9 +26,10 @@ ${body}\n`);
   const left = storage ? fs.readdirSync(path.join(d, 'tmp/mnt/data_persist')) : [];
   return { d, out, got, left };
 }
-// Normal session: kept while running, gone afterwards.
-let r = run('crash_log_start; sleep 3; have; crash_log_stop; have');
-assert.equal(r.out, 'crash_log=on\nhave\nnone\n'); assert.deepEqual(r.left, []);
+// Normal session: gone once cleared. It outlives the stop, so that a reboot
+// during the restore still leaves it, with the marks so far.
+let r = run('OUT=$WORK; echo "700 restore-restart-sent" > $OUT/marks.txt; crash_log_start; sleep 3; have; crash_log_stop; have; grep -c restore-restart-sent $CRASH_DIR/last.txt; crash_log_clear; have');
+assert.equal(r.out, 'crash_log=on\nhave\nhave\n1\nnone\n'); assert.deepEqual(r.left, []);
 // Off, or no such partition: nothing is written.
 r = run('crash_log_start; sleep 1; have; crash_log_stop', { set: 'off' }); assert.equal(r.out, 'none\n'); assert.deepEqual(r.left, []);
 r = run('crash_log_start; crash_log_stop', { storage: false }); assert.equal(r.out, 'crash_log=no-storage\n');

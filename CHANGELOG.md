@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.1
+- Fixes the black screen after switching the car off and quickly on again. When a
+  session ends, the mod now tells Mazda's interface that the phone is gone, so it
+  leaves the empty Android Auto screen.
+- When the dongle comes back, only the Wi-Fi network is started again and the phone
+  can reconnect. The car's services are no longer restarted for that.
+- The crash log is kept until the car's services have been restored, so a forced
+  reboot of the head unit no longer erases it.
+
 ## 1.3.0
 - Permanent install: **INSTALL** once from the stick, then only the dongle is
   needed. **UNINSTALL** puts the original startup file back.

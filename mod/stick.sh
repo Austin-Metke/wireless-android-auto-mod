@@ -7,7 +7,7 @@
 # it the Wi-Fi info, so no userspace listener is started. No phone payload is
 # logged; credentials travel only through mode-0600 runtime files.
 
-WAA_STEP5C_VERSION=1.3.0
+WAA_STEP5C_VERSION=1.3.1
 TEST=${WAA_TEST_MODE:-0}
 if [ "$TEST" = 1 ]; then
     case "${WAA_ROOT:-}" in /*) ;; *) exit 1 ;; esac
@@ -86,7 +86,6 @@ SETTINGS="$USB/settings.txt"
 # unplugged or the car is switched off.
 RESIDENT=${WAA_RESIDENT:-0}
 RESIDENT_DIR="$WAA_ROOT/tmp/mnt/data_persist/waa"
-RES_GONE=0
 SETTINGS_ON=0 SET_BAND=5 SET_TOUCH=off SET_ETH=off SET_CRASH=off SET_BAD=
 settings_read() {
     local line key val n=0 tab cr
@@ -528,6 +527,7 @@ crash_write() {
     {
         echo "version=$WAA_STEP5C_VERSION touch=$SET_TOUCH band=$UW_BAND"
         cat "$WORK/crash.trail"
+        echo "--- marks"; tail -n 30 "$OUT/marks.txt" 2>/dev/null
         echo "--- shim"; tail -n 40 "$STATUS" 2>/dev/null
         echo "--- audio"; tail -n 40 "$AAWL/audio-events" 2>/dev/null
         echo "--- kernel"
@@ -556,6 +556,16 @@ crash_log_stop() {
     kill "$CRASH_PID" 2>/dev/null
     wait "$CRASH_PID" 2>/dev/null
     CRASH_PID=
+    CRASH_KEPT=1
+    crash_write
+}
+# 1.3.1: the file outlives the restore (it used to be deleted just before it,
+# and a forced reboot of a blank screen then left nothing). It goes once the
+# restore has worked or the results are on the stick.
+CRASH_KEPT=0
+crash_log_clear() {
+    [ "$CRASH_KEPT" = 1 ] || return 0
+    CRASH_KEPT=0
     rm -f "$CRASH_DIR/last.txt" "$CRASH_DIR/last.new"
     rmdir "$CRASH_DIR" 2>/dev/null
 }
@@ -605,8 +615,136 @@ ignition_wait() {
     else kv ignition_end on
     fi
 }
+# 1.3.1: Mazda's Android Auto screen is a transparent page over the video. A
+# wireless session that ends never takes it down: jciAAPA only reports a lost
+# device for USB (session state 0), so without video the screen stayed black
+# with nothing but Mazda's own notices on it. This sends the signal a USB
+# unplug sends; Mazda's interface then leaves that screen, from any other
+# screen it does nothing. It also works when jciAAPA itself is gone.
+HMI_BUS=unix:path=/tmp/dbus_hmi_socket
+AA_LEFT=0
+aa_screen_leave() {
+    local st=sent
+    DBUS_SESSION_BUS_ADDRESS="$HMI_BUS" timeout -s KILL -t 5 dbus-send --session --type=signal \
+        /com/jci/aapa com.jci.aapa.NotifyDeviceConnection boolean:false >/dev/null 2>&1 || st=failed
+    [ "$AA_LEFT" = 1 ] || kv aa_screen_leave "$st"
+    AA_LEFT=1
+    mark "aa-screen-leave-$st"
+}
+# 1.3.1: the dongle loses its power with the car, but the unit often keeps
+# running and the car is on again seconds later. Up to 1.3.0 that ended the
+# session and restarted jciAAPA, a restart that failed in 3 of 6 logged runs
+# and left Android Auto dead until a reboot. Now everything stays as it is and
+# only the Wi-Fi network is started again when the dongle is back; the phone
+# then reconnects by itself. Only a dongle that stays away ends the session.
+DONGLE_GONE=0
+DONGLE_RETURNS=0
+IF_INDEX=
+# Installed, a longer wait: the restore restarts the car's services.
+if [ "$RESIDENT" = 1 ]; then RETURN_SECS=${WAA_RETURN_SECS:-120}; else RETURN_SECS=${WAA_RETURN_SECS:-15}; fi
+if_index() { local v=; [ ! -r "$WAA_ROOT/sys/class/net/$IF/ifindex" ] || read -r v < "$WAA_ROOT/sys/class/net/$IF/ifindex"; IF_NOW=$v; }
+# Called every second. A dongle that was away for less than GONE_SECS comes
+# back as a new interface: the old network is gone with the old one.
+dongle_lost() {
+    [ "$USBWIFI" = 1 ] && [ "$UW_FLOW" = 1 ] || return 1
+    if_index
+    if [ -n "$IF_NOW" ]; then
+        DONGLE_GONE=0
+        [ -n "$IF_INDEX" ] || IF_INDEX=$IF_NOW
+        [ "$IF_NOW" != "$IF_INDEX" ]
+    elif [ -e "$WAA_ROOT/sys/class/net/$IF" ]; then
+        DONGLE_GONE=0
+        return 1
+    else
+        DONGLE_GONE=$((DONGLE_GONE + 1))
+        [ "$DONGLE_GONE" -ge "$GONE_SECS" ]
+    fi
+}
+# Any stick with this mod in the port: the user swapped the dongle for it.
+stick_in_port() {
+    local dev mnt rest
+    while read -r dev mnt rest; do
+        case "$mnt" in /tmp/mnt/sd*) [ ! -f "$WAA_ROOT$mnt/PAYLOAD.SHA256" ] || return 0 ;; esac
+    done < "$WAA_ROOT/proc/mounts"
+    return 1
+}
+# The access point again, on the new interface, with the same settings.
+ap_resume() {
+    local i=0 mac
+    sleep "$SETTLE_SECS"
+    mac=$(cat "$WAA_ROOT/sys/class/net/$IF/address" 2>/dev/null)
+    [ -n "$mac" ] || return 1
+    printf 'ssid=%s\nkey=%s\nbssid=%s\n' "$SSID" "$PSK" "$mac" > "$WORK/responder.next" &&
+        mv "$WORK/responder.next" "$WORK/responder.conf" || return 1
+    ap_stop_procs
+    if_index
+    IF_INDEX=$IF_NOW
+    ifconfig "$IF" down >/dev/null 2>&1
+    rm -rf "$WORK/hostapd.ctrl"
+    hostapd -d -t "$WORK/hostapd.conf" >> "$WORK/hostapd.log" 2>&1 &
+    HOSTAPD_PID=$!
+    while ! timeout -s KILL -t 5 hostapd_cli -p "$WORK/hostapd.ctrl" status 2>/dev/null | grep -q '^state=ENABLED'; do
+        i=$((i + 1))
+        [ "$i" -lt "$READY_SECS" ] && kill -0 "$HOSTAPD_PID" 2>/dev/null || return 1
+        sleep 1
+    done
+    ifconfig "$IF" "$AP_IP" netmask 255.255.255.0 up >/dev/null 2>&1 || return 1
+    udhcpd "$WORK/udhcpd.conf" >/dev/null 2>&1
+    DHCP_PID=$(first_pid udhcpd || echo "")
+    [ -n "$DHCP_PID" ] || return 1
+    HAPD_MON_STARTS=0
+    hapd_mon_ensure
+}
+ap_stop_procs() {
+    hapd_mon_stop
+    [ -z "$DHCP_PID" ] || { stop_pid "$DHCP_PID" udhcpd; DHCP_PID=; }
+    [ -z "$HOSTAPD_PID" ] || { stop_pid "$HOSTAPD_PID" hostapd; HOSTAPD_PID=; }
+}
+# Returns 0 once the network is up again, 1 when the dongle is really gone.
+dongle_wait() {
+    local n=0 off=0 limit=$RETURN_SECS tries=0
+    mark dongle-lost
+    aa_screen_leave
+    ap_stop_procs
+    [ -n "$IGN_ON" ] || limit=$((RETURN_SECS + IGN_CHECK_SECS * 9))
+    while [ "$n" -lt "$limit" ]; do
+        # Without jciAAPA there is nothing to reconnect to.
+        [ "$(proc_pid "$AAPA")" = "$NEW_PID" ] || { mark aapa-gone; break; }
+        if_index
+        if [ -n "$IF_NOW" ]; then
+            tries=$((tries + 1))
+            mark dongle-back
+            if ap_resume; then
+                DONGLE_GONE=0
+                DONGLE_RETURNS=$((DONGLE_RETURNS + 1))
+                # Mazda may have brought the last screen back with the car.
+                aa_screen_leave
+                mark ap-resumed
+                return 0
+            fi
+            mark ap-resume-failed
+            [ "$tries" -lt 5 ] || break
+        fi
+        if [ -n "$IGN_ON" ] && [ "$(ign_read)" != "$IGN_ON" ]; then
+            # Off: the power goes any moment, or the car comes back on.
+            [ "$off" = 1 ] || mark ignition-off
+            off=1 n=0
+        else
+            if [ "$off" = 1 ]; then
+                off=0 n=0
+                [ "$limit" -ge $((IGN_SETTLE_SECS * 2)) ] || limit=$((IGN_SETTLE_SECS * 2))
+                mark ignition-on-again
+                aa_screen_leave
+            fi
+            n=$((n + 1))
+            [ "$n" -lt "$IGN_CHECK_SECS" ] || ! stick_in_port || break
+        fi
+        sleep 1
+    done
+    return 1
+}
 quiet_hold() {
-    local i=0 down=0 gone=0 was=up drops=0
+    local i=0 down=0 was=up drops=0
     HOLD_TRIMS=0
     close_popup
     hold_begin
@@ -625,20 +763,22 @@ quiet_hold() {
             # Installed, the wait for the phone can last all day: Mazda's
             # touch lockout is only lifted while Android Auto is there.
             [ "$RESIDENT" = 0 ] || [ "$down" != 10 ] || touch_lockout_restore
+            # The phone is gone: do not leave its empty screen up.
+            [ "$down" != 10 ] || aa_screen_leave
         else
-            [ "$RESIDENT" = 0 ] || [ "$was" = up ] || touch_lockout_lift
+            [ "$was" = up ] || touch_lockout_lift
             down=0
             was=up
         fi
-        if [ "$USBWIFI" = 1 ] && [ "$UW_FLOW" = 1 ] && [ ! -e "$WAA_ROOT/sys/class/net/$IF" ]; then
-            gone=$((gone + 1))
-        else
-            gone=0
-        fi
-        if [ "$gone" -ge "$GONE_SECS" ]; then
-            done_ack=dongle-out
-            mark dongle-removed
-            break
+        if dongle_lost; then
+            # Mazda's touch lockout is back on while there is no session.
+            touch_lockout_restore
+            if ! dongle_wait; then
+                done_ack=dongle-out
+                mark dongle-removed
+                break
+            fi
+            down=1 was=down
         fi
         if [ "$RESIDENT" = 1 ]; then
             if [ $((i % 60)) -eq 0 ] && [ "$(proc_pid "$AAPA")" != "$NEW_PID" ]; then
@@ -655,7 +795,7 @@ quiet_hold() {
         [ $((i % 60)) -ne 0 ] || hold_trim_logs
     done
     touch_lockout_restore
-    crash_log_stop
+    kv dongle_returns "$DONGLE_RETURNS"
     kv viewed_secs "$i"
     kv hold_drops "$(cap999 "$drops")"
     kv hold_log_trims "$(cap999 "$HOLD_TRIMS")"
@@ -4203,7 +4343,8 @@ cleanup() {
     trap ':' HUP INT TERM
     mark cleanup-start
     touch_lockout_restore
-    crash_log_stop
+    # First of all, and whatever happens next: Mazda's own screens.
+    [ "${sess_connected:-no}" != yes ] || aa_screen_leave
     fps_report
     client_auto_stop
     cca_kept
@@ -4229,17 +4370,21 @@ cleanup() {
     usbwifi_down
     # 1.0.58: last, so the restore itself can be watched over SSH.
     eth_stop
+    kv recovery "$RECOVERY"
+    crash_log_stop
     # Only after the stock restarts: until then the services map files here.
     if [ "$MADE_WORK" = 1 ] && [ "$SHIM_MOUNTED" = 0 ] && [ "$BDS_MOUNTED" = 0 ]; then
         rm -rf "$WORK"
         MADE_WORK=0
     fi
     [ "$MADE_AAWL" = 0 ] || [ "$SHIM_MOUNTED" = 1 ] || [ "$RECOVERY" = failed ] || rm -rf "$AAWL"
-    kv recovery "$RECOVERY"
     kv result "$RESULT"
     mark finish
     # 1.1.0: before the lock goes, so a stick inserted now is left to us.
     usbwifi_finish
+    if [ "$RESIDENT" = 1 ]; then [ "$RECOVERY" = failed ] || crash_log_clear
+    else usbwifi_pending || crash_log_clear
+    fi
     [ "$LOCKED" = 0 ] || rmdir "$LOCK" 2>/dev/null
     [ -z "$OUT" ] || MESSAGE="$MESSAGE\nResults: ${OUT##*/}"
     if [ "$RESIDENT" = 1 ]; then
@@ -4909,8 +5054,7 @@ post_watch_trigger=none
 resident_idle() {
     local i=0
     while :; do
-        if [ -e "$WAA_ROOT/sys/class/net/$IF" ]; then RES_GONE=0; else RES_GONE=$((RES_GONE + 1)); fi
-        if [ "$RES_GONE" -ge "$GONE_SECS" ]; then
+        if dongle_lost && ! dongle_wait; then
             done_ack=dongle-out
             mark dongle-removed
             return 1
