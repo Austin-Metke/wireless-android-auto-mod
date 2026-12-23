@@ -7,7 +7,7 @@
 # it the Wi-Fi info, so no userspace listener is started. No phone payload is
 # logged; credentials travel only through mode-0600 runtime files.
 
-WAA_STEP5C_VERSION=1.3.1
+WAA_STEP5C_VERSION=1.3.2
 TEST=${WAA_TEST_MODE:-0}
 if [ "$TEST" = 1 ]; then
     case "${WAA_ROOT:-}" in /*) ;; *) exit 1 ;; esac
@@ -620,6 +620,48 @@ aa_screen_leave() {
     [ "$AA_LEFT" = 1 ] || kv aa_screen_leave "$st"
     AA_LEFT=1
     mark "aa-screen-leave-$st"
+}
+# 1.3.2: the car's video player refuses to play while Mazda's video control
+# has it locked: StopVideo locks it when the Android Auto screen is left, and
+# only opening that screen (NotifyEnable) unlocks it. Wireless, Mazda opens it
+# once video runs, so after a reconnect both waited: music, no picture. While
+# no phone is connected the lock is undone every few seconds, which is also the
+# player's state after a boot. Mazda's own start rule is kept: only when the
+# reverse signal reads 1 (not in reverse), so the camera is never covered.
+UNLOCK_PID= UNLOCK_SECS=${WAA_UNLOCK_SECS:-3}
+video_unlock() {
+    local rev=
+    read -r rev < "$WAA_ROOT/sys/class/gpio/Reverse/value" 2>/dev/null
+    [ "$rev" = 1 ] || return 2
+    DBUS_SESSION_BUS_ADDRESS="$HMI_BUS" timeout -s KILL -t 5 dbus-send --session --print-reply --reply-timeout=2000 \
+        --dest=com.jci.AAPVIDEO /com/jci/AAPVIDEO com.jci.AAPVIDEO.NotifyEnable >/dev/null 2>&1
+}
+# Its own process: a slow bus must not hold up the session loop. Marks only
+# changes: ok, failed (no answer) or reverse, and the first one of each wait.
+video_unlock_loop() {
+    local last= now
+    while kill -0 "$$" 2>/dev/null && [ -d "$WORK" ]; do
+        if session_is_down; then
+            video_unlock
+            case $? in 0) now=ok ;; 2) now=reverse ;; *) now=failed ;; esac
+            [ "$now" = "$last" ] || mark "video-unlock-$now"
+            last=$now
+        else
+            last=
+        fi
+        sleep "$UNLOCK_SECS"
+    done
+}
+video_unlock_start() {
+    [ "$USBWIFI" = 1 ] && [ -z "$UNLOCK_PID" ] || return 0
+    ( trap - HUP INT TERM EXIT; video_unlock_loop ) >/dev/null 2>&1 &
+    UNLOCK_PID=$!
+}
+video_unlock_stop() {
+    [ -n "$UNLOCK_PID" ] || return 0
+    kill "$UNLOCK_PID" 2>/dev/null
+    wait "$UNLOCK_PID" 2>/dev/null
+    UNLOCK_PID=
 }
 # 1.3.1: the dongle loses its power with the car, but the unit often keeps
 # running and the car is on again seconds later. Up to 1.3.0 that ended the
@@ -4112,6 +4154,7 @@ cleanup() {
     trap - 0
     trap ':' HUP INT TERM
     mark cleanup-start
+    video_unlock_stop
     touch_lockout_restore
     # First of all, and whatever happens next: Mazda's own screens.
     [ "${sess_connected:-no}" != yes ] || aa_screen_leave
@@ -4721,6 +4764,7 @@ mark bds-restart-returned
 wait_bds_ready "$BEFORE_BDS" "$TEST_SHA256" ||
     fail bds-not-ready "Temporary BDS service did not become stable."
 mark bds-ready
+video_unlock_start
 # 1.1.2: name the band, so a silent 5 GHz fallback is visible in the car.
 case "$CH" in ??[0-9]|3[6-9]|4[0-9]) AP_BAND_TEXT="5 GHz" ;; *) AP_BAND_TEXT="2.4 GHz" ;; esac
 popup "Ready for your phone ($AP_BAND_TEXT Wi-Fi).\nKeep phone Bluetooth and Wi-Fi ON..."

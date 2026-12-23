@@ -395,6 +395,11 @@ if (cmd === 'jci-dialog') {
     assert.deepEqual(args, ['--session', '--type=signal', '/com/jci/aapa', 'com.jci.aapa.NotifyDeviceConnection', 'boolean:false']);
     assert.equal(process.env.DBUS_SESSION_BUS_ADDRESS, 'unix:path=/tmp/dbus_hmi_socket');
     log('aa-leave', { aapa: fs.existsSync(path.join(root, 'proc', String(s.aapaPid))) });
+  } else if (args.includes('com.jci.AAPVIDEO.NotifyEnable')) {
+    // 1.3.2: unlocks the car's video player. Only this exact call counts.
+    assert.deepEqual(args, ['--session', '--print-reply', '--reply-timeout=2000', '--dest=com.jci.AAPVIDEO', '/com/jci/AAPVIDEO', 'com.jci.AAPVIDEO.NotifyEnable']);
+    assert.equal(process.env.DBUS_SESSION_BUS_ADDRESS, 'unix:path=/tmp/dbus_hmi_socket');
+    log('video-unlock', {});
   } else if (args.includes('com.jci.aapa.MDSettingModeData')) {
     log('hmi-mode', {
       dest: args.includes('--dest=com.jci.aapa'),
@@ -518,7 +523,7 @@ if (cmd === 'jci-dialog') {
         // behind. Post-create lines (update_info and later) arrive only via
         // the waa-handshake branch below, in the real order: nothing the
         // phone has not done yet is visible before the handshake runs.
-        const status = ['shim=1.3.1'];
+        const status = ['shim=1.3.2'];
         if (fs.existsSync(path.join(aawl, 'touch'))) status.push('touch=on');
         if (mode === 'stock-missing') status.push('load=dlopen-failed');
         else {

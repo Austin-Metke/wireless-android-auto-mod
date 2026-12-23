@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.2
+- Fixes the missing picture after the phone reconnects, for example after switching
+  the car off and quickly on. Mazda's video player stayed locked, so only the music
+  came back. The mod now unlocks it while no phone is connected, except in reverse.
+
 ## 1.3.1
 - Fixes the black screen after switching the car off and quickly on again. When a
   session ends, the mod now tells Mazda's interface that the phone is gone, so it
