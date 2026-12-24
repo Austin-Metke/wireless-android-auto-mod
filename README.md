@@ -11,7 +11,7 @@ itself every time you start the car. You can uninstall it at any time.
 
 **Compatibility:** firmware 74.00.324A. It has only been run on a 2016 Mazda CX-5.
 
-**This is a beta.** It works day to day in that one car, but short stutters and an
+**This is a beta.** It works day to day in my car, but short stutters and an
 occasional dropped connection still happen. See [Problems](#problems).
 
 Independent project. Not affiliated with Mazda, Google or TouchTune.
