@@ -861,6 +861,14 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     assert.ok(!fs.existsSync(path.join(root, 'tmp/waa-step5c.lock')));
     assert.ok(!fs.readdirSync(path.join(root, 'tmp')).some(name => name.startsWith('waa-step5c.')));
 
+    // The final dialog is its own process: on a busy computer it may log its start
+    // just after the script ended. Wait for it; the check below still decides.
+    if (!usbWifi?.resident) for (let t = 0; t < 100; t++) {
+      const last = fs.existsSync(path.join(dir, 'commands.jsonl')) && fs.readFileSync(path.join(dir, 'commands.jsonl'), 'utf8')
+        .split('\n').filter(l => l.startsWith('{"kind":"dialog-open"') && l.endsWith('}')).map(l => JSON.parse(l)).at(-1);
+      if (last && alive(last.pid)) break;
+      await pause(100);
+    }
     const commands = fs.existsSync(path.join(dir, 'commands.jsonl'))
       ? fs.readFileSync(path.join(dir, 'commands.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)
       : [];
