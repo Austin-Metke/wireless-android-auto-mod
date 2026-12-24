@@ -55,13 +55,30 @@ The dongle stays in the car's USB port
 Start the car with the dongle plugged in and the phone's Bluetooth and Wi-Fi on.
 Android Auto appears about two to two and a half minutes later. Bluetooth may drop
 for a moment while the mod starts, so leave the phone alone until the picture is there.
-After a short stop it comes back much sooner.
+After a short stop it comes back much sooner. See
+[Why it takes this long](#why-it-takes-this-long).
 
 - **To skip it for a drive:** unplug the dongle before you start the car.
 - **To stop it during a drive:** unplug the dongle. Plug it back in to start again.
 - **To change settings:** edit `settings.txt` on the stick and choose **INSTALL** again.
 - **To update:** put the new version on the stick, unplug the dongle, wait a few minutes
   for the mod to stop and choose **INSTALL**. You do not need to uninstall first.
+
+### Why it takes this long
+
+Several slow steps happen one after the other:
+
+1. **Mazda Connect starts up: a little under a minute.** The mod waits until the system
+   says it is ready. In testing, restarting a service earlier than that could hang.
+2. **The mod gets ready: up to half a minute.** It checks the firmware and its files,
+   loads the dongle's driver and starts the Wi-Fi network.
+3. **Android Auto and Bluetooth restart: about a minute.** Mazda starts both without
+   support for a wireless connection, so the mod restarts them with it. Bluetooth alone
+   needs more than 20 seconds to come back.
+4. **The phone connects: about 15 seconds.** It gets the Wi-Fi details over Bluetooth,
+   joins the car's network and starts Android Auto.
+
+I'm working on making this faster, mainly by doing more of these steps at the same time.
 
 ## Uninstall
 
