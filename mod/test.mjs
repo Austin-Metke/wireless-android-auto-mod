@@ -284,24 +284,24 @@ unsigned waa_t_start(unsigned h, unsigned si) {
   let run = runHost('fake', path.join(arm, 'fake.so'));
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.equal(run.stdout, `fake checked=${names.length} failures=0\n`);
-  assert.equal(run.log, `shim=1.4.0\nload=ok\nwireless=disabled\ncreate_session=${createWant}\nattr_path=stock\n${sfsSweep}\nsetattr=before-create\ncert_time=before-start\n${startSweep}\n`);
+  assert.equal(run.log, `shim=1.4.1\nload=ok\nwireless=disabled\ncreate_session=${createWant}\nattr_path=stock\n${sfsSweep}\nsetattr=before-create\ncert_time=before-start\n${startSweep}\n`);
   ok('ARM shim: all 236 exports forward; create forces wifiInfo NULL and gates on wireless.conf; cert-time and stream-focus sweep noted');
 
   run = runHost('missing', null);
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.equal(run.stdout, 'missing returns=-1\n');
-  assert.equal(run.log, 'shim=1.4.0\nload=dlopen-failed\nwireless=disabled\ncreate_session=-1\nattr_path=stock\njstart=-1\n');
+  assert.equal(run.log, 'shim=1.4.1\nload=dlopen-failed\nwireless=disabled\ncreate_session=-1\nattr_path=stock\njstart=-1\n');
   ok('ARM shim: no stock copy means -1 from every call, never a crash');
 
   run = runHost('load', path.join(arm, 'fake-partial.so'));
   assert.equal(run.status, 0, run.stdout + run.stderr);
-  assert.equal(run.log, 'shim=1.4.0\nload=missing-1\n');
+  assert.equal(run.log, 'shim=1.4.1\nload=missing-1\n');
   ok('ARM shim: a stock copy lacking a symbol is reported as missing-1');
 
   run = runHost('real', stockLib);
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.equal(run.stdout, 'real length=8\n');
-  assert.equal(run.log, 'shim=1.4.0\nload=ok\n');
+  assert.equal(run.log, 'shim=1.4.1\nload=ok\n');
   ok('ARM shim: the stock 324A library loads behind it and stock code answers through it');
 
   // ---- Regression: the car-run-1 reset ----
@@ -333,13 +333,13 @@ unsigned waa_t_start(unsigned h, unsigned si) {
   });
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.equal(run.stdout, 'dlopen-ok\n');
-  assert.equal(fs.readFileSync(path.join(aawl, 'status'), 'utf8'), 'shim=1.4.0\nload=ok\n');
+  assert.equal(fs.readFileSync(path.join(aawl, 'status'), 'utf8'), 'shim=1.4.1\nload=ok\n');
   ok('ARM shim: the real jciAAPA plugin loads through it under dlopen(RTLD_NOW) like sm_svclauncher');
 
   run = runHost('passthrough', path.join(arm, 'fake-record.so'));
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.equal(run.stdout, 'passthrough wifi=0 swapped=0 updates=0\n');
-  assert.match(run.log, /^shim=1\.4\.0\nload=ok\nwireless=disabled\ncreate_session=0\nattr_path=stock\n$/);
+  assert.match(run.log, /^shim=1\.4\.1\nload=ok\nwireless=disabled\ncreate_session=0\nattr_path=stock\n$/);
   ok('ARM shim: without wireless.conf the callback table passes through unswapped');
 
   const wirelessConf = 'ssid=AA-test\npsk=synthetic-passphrase\nbssid=02:00:00:00:00:01\nif=lo\nip=127.0.0.1\n';
@@ -361,7 +361,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
   run = runHost('wireless', path.join(arm, 'fake-record.so'), wirelessConf, 60000);
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.equal(run.stdout, 'wireless ok update=2 start=2 swallowed=2 forwarded=6 hooks=4 cert=2 drops=3 sfs=3 errs=6\n');
-  for (const line of ['shim=1.4.0', 'load=ok', 'attr=stock', 'wireless=enabled', 'create_session=0',
+  for (const line of ['shim=1.4.1', 'load=ok', 'attr=stock', 'wireless=enabled', 'create_session=0',
     'update_info=0', 'tcp_conn', 'start_session=0', 'session=768', 'session=770', 'session=771',
     'video_proj=no-map',
     'stream_req', 'projection', 'audio_state', 'cert_time=self', 'clock=set',
@@ -1027,6 +1027,10 @@ unsigned waa_t_start(unsigned h, unsigned si) {
         assert.equal(kinds('aa-leave').length, 1, 'the empty screen is left at once');
         ign(1); c.plug(); await c.until(resumed(1), 'network again');
         assert.ok(kinds('aa-leave').length >= 2, 'and again once the car is back on');
+        // 1.3.3: Mazda locks the player again when its screen is left, so an
+        // unlock must follow the last leave, also with the phone already back.
+        const lastLeave = () => caseCmds('usbwifi-ignition').map(x => x.kind).lastIndexOf('aa-leave');
+        await c.until(() => caseCmds('usbwifi-ignition').map(x => x.kind).lastIndexOf('video-unlock') > lastLeave(), 'unlock after the leave');
         // Off and on faster than the dongle counts as gone: a new interface.
         c.unplug(); c.plug(); await c.until(resumed(2), 'network again after a blip');
         assert.equal(restarts(), before, 'no service restarted'); assert.equal(c.ends().length, 0, 'the same session');
@@ -1136,7 +1140,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     testCase: 'success', firmware: '74.00.324A', apOfdm: true, channels: ['11'],
     aapPing: true, dscpOff: true, ethFlag: true, eth: 'cdc_ncm', ssh: 'good',
   });
-  for (const line of ['shim_version=1.4.0', 'ap_dscp=off', 'bt_coex=kept', 'ap_rates=ofdm',
+  for (const line of ['shim_version=1.4.1', 'ap_dscp=off', 'bt_coex=kept', 'ap_rates=ofdm',
     'ap_channel_force=11', 'ap_fw_bcn=off', 'aap_timeouts_restore=ok',
     'session_connected=yes', 'recovery=restored'])
     assert.ok(comparison.split('\n').includes(line), line);
@@ -1184,7 +1188,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
 
   let report = await runCase('success');
   for (const line of ['mode=wireless', 'aa_files=stock', 'maps_check=ok', 'aapa_root=yes', 'ap_bss=enabled',
-    'restart1=ok', 'shim_loaded=yes', 'real_loaded=yes', 'shim_stable=yes', 'shim_version=1.4.0',
+    'restart1=ok', 'shim_loaded=yes', 'real_loaded=yes', 'shim_stable=yes', 'shim_version=1.4.1',
     'shim_load=ok', 'create_session_calls=1', 'create_session_last=0', 'wireless=enabled',
     'update_info=0', 'tcp_conn=yes', 'start_session=0', 'session_connected=yes',
     'hmi_mode=none', 'hmi_dbus=none', 'video_proj=on',
@@ -1821,7 +1825,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     'sfs_trail=0:7:0,1:0:0', 'sreq_trail=0:4', 'proj_trail=3,4,1', 'astate_trail=3:0',
     'err_trail=264:E_AAP_REQ_SEND_VEHICLE_DATA,264:E_AAP_REQ_SEND_VEHICLE_DATA,+5,271:AAP_ERR_MD_STOPPED',
     'stream_req=yes', 'projection=yes', 'audio_state=yes', 'cert_time_calls=0', 'cert_time_first=none',
-    'shim_version=1.4.0', 'shim_load=ok', 'create_session_calls=1', 'create_session_last=0',
+    'shim_version=1.4.1', 'shim_load=ok', 'create_session_calls=1', 'create_session_last=0',
     'wireless=observe', 'aap_service_unchanged=yes', 'shim_stable=yes', 'recovery=restored'])
     assert.match(report, new RegExp(`^${line.replace(/[+]/g, '\\+')}$`, 'm'), line);
   for (const key of ['ap_bss', 'update_info', 'tcp_conn', 'pre_trail', 'wifi_signal_a', 'dhcp_leases', 'video_proj'])

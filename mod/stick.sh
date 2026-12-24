@@ -7,7 +7,7 @@
 # it the Wi-Fi info, so no userspace listener is started. No phone payload is
 # logged; credentials travel only through mode-0600 runtime files.
 
-WAA_STEP5C_VERSION=1.4.0
+WAA_STEP5C_VERSION=1.4.1
 TEST=${WAA_TEST_MODE:-0}
 if [ "$TEST" = 1 ]; then
     case "${WAA_ROOT:-}" in /*) ;; *) exit 1 ;; esac
@@ -621,6 +621,7 @@ aa_screen_leave() {
     [ "$AA_LEFT" = 1 ] || kv aa_screen_leave "$st"
     AA_LEFT=1
     mark "aa-screen-leave-$st"
+    video_unlock_soon
 }
 # 1.3.2: the car's video player refuses to play while Mazda's video control
 # has it locked: StopVideo locks it when the Android Auto screen is left, and
@@ -629,7 +630,13 @@ aa_screen_leave() {
 # no phone is connected the lock is undone every few seconds, which is also the
 # player's state after a boot. Mazda's own start rule is kept: only when the
 # reverse signal reads 1 (not in reverse), so the camera is never covered.
-UNLOCK_PID= UNLOCK_SECS=${WAA_UNLOCK_SECS:-3}
+# 1.3.3: leaving the screen (aa_screen_leave) makes Mazda lock the player again a
+# moment later, and a phone that is back within 3 s was missed (car, 2026-12-23:
+# unlocked 516, left 520, phone 523, no picture). So a request file makes the loop
+# unlock every second for UNLOCK_BURST rounds, phone there or not. It is made
+# after every leave and when the phone asks for the Wi-Fi details.
+UNLOCK_PID= UNLOCK_SECS=${WAA_UNLOCK_SECS:-3} UNLOCK_BURST=${WAA_UNLOCK_BURST:-10}
+video_unlock_soon() { [ -z "$WORK" ] || [ ! -d "$WORK" ] || : > "$WORK/unlock-now"; }
 video_unlock() {
     local rev=
     read -r rev < "$WAA_ROOT/sys/class/gpio/Reverse/value" 2>/dev/null
@@ -640,9 +647,13 @@ video_unlock() {
 # Its own process: a slow bus must not hold up the session loop. Marks only
 # changes: ok, failed (no answer) or reverse, and the first one of each wait.
 video_unlock_loop() {
-    local last= now
+    local last= now burst=0 n
     while kill -0 "$$" 2>/dev/null && [ -d "$WORK" ]; do
-        if session_is_down; then
+        if [ -e "$WORK/unlock-now" ]; then
+            rm -f "$WORK/unlock-now"
+            burst=$UNLOCK_BURST last=
+        fi
+        if [ "$burst" -gt 0 ] || session_is_down; then
             video_unlock
             case $? in 0) now=ok ;; 2) now=reverse ;; *) now=failed ;; esac
             [ "$now" = "$last" ] || mark "video-unlock-$now"
@@ -650,7 +661,17 @@ video_unlock_loop() {
         else
             last=
         fi
-        sleep "$UNLOCK_SECS"
+        if [ "$burst" -gt 0 ]; then
+            burst=$((burst - 1))
+            sleep 1
+        else
+            # A request must not wait for the end of the pause.
+            n=0
+            while [ "$n" -lt "$UNLOCK_SECS" ] && [ ! -e "$WORK/unlock-now" ]; do
+                sleep 1
+                n=$((n + 1))
+            done
+        fi
     done
 }
 video_unlock_start() {
@@ -2462,9 +2483,19 @@ flush_diag() {
 # have kept their process since the first look (services_settled). In 5b run 4 a
 # restart at 49 s hung, and one at 109 s worked. boot.sh sets WAA_SLOW_START after
 # any start that went wrong: then the 120 s wait applies again.
-FAST_MIN=${WAA_FAST_MIN:-60}
+# 1.4.1: 45 instead of 60: only the dongle and its network start this early. The
+# restarts still wait for services_settled below.
+FAST_MIN=${WAA_FAST_MIN:-45}
 FAST_RESTART=${WAA_FAST_RESTART:-80}
 FAST_FLOOR=${WAA_FAST_FLOOR:-55}
+# 1.4.1: seconds jciAAPA must be stable before the BDS restart. aapa_still_up
+# checks it again after BDS had its own STABLE_SECS, so it is watched no shorter.
+FAST_STABLE=${WAA_FAST_STABLE:-3}
+[ "$FAST_STABLE" -le "$STABLE_SECS" ] || FAST_STABLE=$STABLE_SECS
+aapa_still_up() {
+    [ "$FAST" = 1 ] || return 0
+    [ "$(proc_pid "$AAPA")" = "$NEW_PID" ] && on_bus com.jci.aapa
+}
 [ "$RESIDENT" = 1 ] && [ "${WAA_SLOW_START:-0}" = 0 ] && FAST=1 || FAST=0
 # 1.4.0: the service manager (sm -e) writes each of its commands to this file at
 # once. This one appears only when no service of the car is still starting, which
@@ -2531,7 +2562,7 @@ wait_aapa() {
     while [ "$(date +%s)" -lt "$deadline" ]; do
         pid=$(proc_pid "$AAPA")
         if [ -n "$pid" ] && [ "$pid" != "$previous" ] && on_bus com.jci.aapa; then
-            sleep "$STABLE_SECS"
+            sleep "${2:-$STABLE_SECS}"
             [ "$(proc_pid "$AAPA")" = "$pid" ] && on_bus com.jci.aapa || return 1
             printf '%s\n' "$pid"
             return 0
@@ -3320,6 +3351,8 @@ resp_loop_start() {
                 continue
             fi
             ev=$((ev + 1))
+            # The phone is coming back: its video must find the player unlocked.
+            video_unlock_soon
             printf 'attempt\n' >> "$WORK/resp-late"
             timeout -s KILL -t "$RESP_SECS" "$USB/waa-handshake" "$WAA_ROOT$pty" \
                 "$WORK/responder.conf" > "$WORK/resp-late.status" 2>/dev/null &
@@ -4401,7 +4434,8 @@ shim_up() {
         capture_shim_state
         fail restart-command "jciAAPA restart command failed."
     fi
-    NEW_PID=$(wait_aapa "$AAPA_PID") || {
+    [ "$FAST" = 1 ] && stable1=$FAST_STABLE || stable1=$STABLE_SECS
+    NEW_PID=$(wait_aapa "$AAPA_PID" "$stable1") || {
         kv restart1 not-ready
         capture_shim_state
         fail aapa-not-ready "jciAAPA did not come back on the shim."
@@ -4809,6 +4843,11 @@ mark bds-restart-returned
 wait_bds_ready "$BEFORE_BDS" "$TEST_SHA256" ||
     fail bds-not-ready "Temporary BDS service did not become stable."
 mark bds-ready
+aapa_still_up || {
+    kv restart1 not-stable
+    capture_shim_state
+    fail aapa-not-ready "jciAAPA did not stay up on the shim."
+}
 video_unlock_start
 # 1.1.2: name the band, so a silent 5 GHz fallback is visible in the car.
 case "$CH" in ??[0-9]|3[6-9]|4[0-9]) AP_BAND_TEXT="5 GHz" ;; *) AP_BAND_TEXT="2.4 GHz" ;; esac

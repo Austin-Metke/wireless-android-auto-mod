@@ -1,11 +1,22 @@
 # Changelog
 
+## 1.4.1
+- The picture fix of 1.3.3.
+- Installed: Android Auto comes up sooner. The dongle's network is set up while the car
+  is still starting, and the car's Bluetooth data service is restarted as soon as Android
+  Auto is back instead of 15 seconds later. Both are still checked for 15 seconds.
+
 ## 1.4.0
 
 - Installed: starts as soon as the car's service manager reports that everything
   is running, between 55 and 80 seconds after power-on, instead of always at 80.
 - New, off by default: `voice_tail = on` keeps the audio channel open for about a second after a voice
   reply or a direction, so that its last word is not cut off.
+
+## 1.3.3
+- Fixes the picture still missing after some quick reconnects: the message that clears
+  Mazda's empty screen can lock the video player again. The player is now unlocked
+  right after that message and as soon as the phone starts to connect.
 
 ## 1.3.2
 - Fixes the missing picture after the phone reconnects, for example after switching
