@@ -7,7 +7,7 @@
 # it the Wi-Fi info, so no userspace listener is started. No phone payload is
 # logged; credentials travel only through mode-0600 runtime files.
 
-WAA_STEP5C_VERSION=1.4.1
+WAA_STEP5C_VERSION=1.4.2
 TEST=${WAA_TEST_MODE:-0}
 if [ "$TEST" = 1 ]; then
     case "${WAA_ROOT:-}" in /*) ;; *) exit 1 ;; esac
@@ -512,13 +512,45 @@ crash_sample() {
     read -r thr rss < "$WAA_ROOT/proc/loadavg"
     echo "up=$up ign=$(ign_read) state=$p jciAAPA=$a memfree/cached=$rest load=$thr"
 }
+# 1.4.2: every change of the session state with its uptime, from the moment the
+# phone may connect. The shim's own status file lists each state only once, and
+# the samples above are 5 s apart, so a session that dropped at once left no trace.
+SESSW_PID=
+session_watch_start() {
+    [ -n "$OUT" ] || return 0
+    ( trap - HUP INT TERM EXIT
+      was=none
+      while kill -0 "$$" 2>/dev/null && [ -d "$WORK" ]; do
+          s=none
+          [ ! -r "$AAWL/state" ] || read -r s < "$AAWL/state"
+          if [ "$s" != "$was" ]; then
+              read -r up rest < "$WAA_ROOT/proc/uptime"
+              echo "$up state=$was->$s" >> "$OUT/sessions.txt"
+              was=$s
+          fi
+          sleep 1
+      done ) >/dev/null 2>&1 &
+    SESSW_PID=$!
+}
+session_watch_stop() {
+    [ -n "$SESSW_PID" ] || return 0
+    kill "$SESSW_PID" 2>/dev/null
+    wait "$SESSW_PID" 2>/dev/null
+    SESSW_PID=
+}
+# Stops and starts of the car's services after the boot: names and times only.
+service_events() {
+    awk -F, '$3 == "SM_SERVER_CMD_RUNNING" { on = 1; next } on && $3 ~ /^SM_SVC_CMD_(STOPPED|STARTED)$/ { print $NF, $2, substr($3, 12) }' "$WAA_ROOT/tmp/smevents.txt" 2>/dev/null | tail -n 30
+}
 crash_write() {
     crash_sample >> "$WORK/crash.trail"
     tail -n 36 "$WORK/crash.trail" > "$WORK/crash.tmp" && mv "$WORK/crash.tmp" "$WORK/crash.trail"
     {
         echo "version=$WAA_STEP5C_VERSION touch=$SET_TOUCH band=$UW_BAND"
         cat "$WORK/crash.trail"
-        echo "--- marks"; tail -n 30 "$OUT/marks.txt" 2>/dev/null
+        echo "--- marks"; tail -n 60 "$OUT/marks.txt" 2>/dev/null
+        echo "--- sessions"; tail -n 40 "$OUT/sessions.txt" 2>/dev/null
+        echo "--- services"; service_events
         echo "--- shim"; tail -n 40 "$STATUS" 2>/dev/null
         echo "--- audio"; tail -n 40 "$AAWL/audio-events" 2>/dev/null
         echo "--- kernel"
@@ -2503,6 +2535,34 @@ aapa_still_up() {
 # so never before FAST_FLOOR, and without the signal at FAST_RESTART as in 1.3.2.
 SM_EVENTS="$WAA_ROOT/tmp/smevents.txt"
 sm_running() { grep -q SM_SERVER_CMD_RUNNING "$SM_EVENTS" 2>/dev/null; }
+# 1.4.2: about 20 s after our BDS restart Mazda's Bluetooth connection manager
+# (jciBCA, which depends on BDS) exits and is started again. A phone answered
+# at that moment had to try twice. $1 = uptime of the BDS restart. The wait ends
+# BCA_SECS after that restart at the latest: then it goes on as in 1.4.1.
+BCA_SECS=${WAA_BCA_SECS:-30}
+BCA_SETTLE=${WAA_BCA_SETTLE:-2}
+FIRST_EVENT=1
+bca_back() {
+    awk -F, -v t="$1" '$2 == "jciBCA" && $3 == "SM_SVC_CMD_STARTED" && $NF + 0 >= t + 0 { f = 1 } END { exit !f }' "$SM_EVENTS" 2>/dev/null
+}
+bca_wait() {
+    local n
+    grep -q ',jciBCA,' "$SM_EVENTS" 2>/dev/null || { kv bca_wait no-file; return 0; }
+    until bca_back "$1"; do
+        if [ $(($(up_now) - $1)) -ge "$BCA_SECS" ]; then
+            kv bca_wait timeout
+            mark bca-timeout
+            return 0
+        fi
+        sleep 1
+    done
+    mark bca-back
+    sleep "$BCA_SETTLE"
+    kv bca_wait ok
+    # The phone may have called more than once meanwhile: only the last call counts.
+    n=$(wc -l < "$WORK/pty.events")
+    [ "$n" -le 1 ] || FIRST_EVENT=$n
+}
 up_now() { local u rest; read -r u rest < "$WAA_ROOT/proc/uptime"; echo "${u%%.*}"; }
 services_up() {
     proc_pid "$AAPA" >/dev/null && proc_pid aap_service >/dev/null && first_pid bds >/dev/null &&
@@ -4259,6 +4319,8 @@ cleanup() {
     eth_stop
     kv recovery "$RECOVERY"
     crash_log_stop
+    session_watch_stop
+    [ -z "$OUT" ] || service_events > "$OUT/services.txt"
     # Only after the stock restarts: until then the services map files here.
     if [ "$MADE_WORK" = 1 ] && [ "$SHIM_MOUNTED" = 0 ] && [ "$BDS_MOUNTED" = 0 ]; then
         rm -rf "$WORK"
@@ -4834,6 +4896,7 @@ mount -o bind "$CONFIG" "$TARGET" || fail bind-failed "Temporary BDS bind mount 
 BDS_MOUNTED=1
 mark bds-bind-mounted
 BDS_RESTARTED=1
+BDS_AT=$(up_now)
 mark bds-restart-sent
 if ! restart_bds; then
     capture_shim_state
@@ -4849,6 +4912,8 @@ aapa_still_up || {
     fail aapa-not-ready "jciAAPA did not stay up on the shim."
 }
 video_unlock_start
+session_watch_start
+bca_wait "$BDS_AT"
 # 1.1.2: name the band, so a silent 5 GHz fallback is visible in the car.
 case "$CH" in ??[0-9]|3[6-9]|4[0-9]) AP_BAND_TEXT="5 GHz" ;; *) AP_BAND_TEXT="2.4 GHz" ;; esac
 popup "Ready for your phone ($AP_BAND_TEXT Wi-Fi).\nKeep phone Bluetooth and Wi-Fi ON..."
@@ -4881,7 +4946,7 @@ b_wifirestart=$(logcount 'Restarting session with WiFi device')
 b_tcpserver=$(logcount 'Starting TCP Server')
 
 deadline=$(($(date +%s) + WATCH_SECS))
-event=1
+event=$FIRST_EVENT
 attempts=0
 start_sent=0
 info_requests=0

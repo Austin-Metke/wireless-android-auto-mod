@@ -1,6 +1,7 @@
 // wait_boot and services_settled (1.3.0) with a stubbed clock, in the car's
 // busybox ash. Usage: node test-fast-start.mjs ROOTFS
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -41,3 +42,28 @@ assert.equal(wait('', 99), 'slept=15\n7\nrc=0\n'); assert.equal(wait(3, 99), 'sl
 assert.match(src, /mark bds-ready\naapa_still_up \|\| \{[\s\S]{0,120}fail aapa-not-ready[^\n]*\n\}\nvideo_unlock_start/);
 assert.match(src, /\[ "\$FAST" = 1 \] && stable1=\$FAST_STABLE \|\| stable1=\$STABLE_SECS/);
 console.log('ok - jciAAPA: short check first, checked again after BDS');
+
+// 1.4.2: the phone is answered once jciBCA is back after our BDS restart.
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'waa-bca-'));
+const bca = (events, now, calls = 0) => {
+  if (events !== null) fs.writeFileSync(path.join(tmp, 'sm'), events); else fs.rmSync(path.join(tmp, 'sm'), { force: true });
+  fs.writeFileSync(path.join(tmp, 'pty.events'), '/dev/pts/1\n'.repeat(calls));
+  return execFileSync('/usr/bin/qemu-arm-static', ['-L', rootfs, path.join(rootfs, 'bin/busybox'), 'sh', '-c', `
+T=${now} SM_EVENTS=${tmp}/sm WORK=${tmp} BCA_SECS=30 BCA_SETTLE=2 FIRST_EVENT=1
+up_now() { echo $T; }; kv() { echo "$1=$2"; }; mark() { echo "$T $1"; }
+sleep() { T=$((T + $1)); [ $T != 128 ] || echo '9237,jciBCA,SM_SVC_CMD_STARTED,128.4' >> $SM_EVENTS; }
+${fn('bca_back')}${fn('bca_wait')}
+bca_wait 108; echo "event=$FIRST_EVENT t=$T"`], { encoding: 'utf8' });
+};
+const boot = '2808,jciBCA,SM_SVC_CMD_STARTED,35.661\nNot available,ServiceManager,SM_SERVER_CMD_RUNNING,57.252\nNot available,bds,SM_SVC_CMD_STOPPED,108.378\n';
+assert.equal(bca(null, 120), 'bca_wait=no-file\nevent=1 t=120\n');
+assert.equal(bca('SM_SERVER_CMD_RUNNING\n', 120), 'bca_wait=no-file\nevent=1 t=120\n');
+assert.equal(bca(boot, 120), '128 bca-back\nbca_wait=ok\nevent=1 t=130\n', 'the start at 35 s does not count');
+assert.equal(bca(boot, 120, 3), '128 bca-back\nbca_wait=ok\nevent=3 t=130\n', 'only the last call is answered');
+assert.equal(bca(boot, 129), 'bca_wait=timeout\n138 bca-timeout\nevent=1 t=138\n');
+assert.equal(bca(`${boot}9237,jciBCA,SM_SVC_CMD_STARTED,129.673\n`, 131), '131 bca-back\nbca_wait=ok\nevent=1 t=133\n', 'already back');
+fs.rmSync(tmp, { recursive: true });
+assert.match(src, /BDS_AT=\$\(up_now\)\nmark bds-restart-sent/);
+assert.match(src, /video_unlock_start\nsession_watch_start\nbca_wait "\$BDS_AT"\n/);
+assert.match(src, /\nevent=\$FIRST_EVENT\n/);
+console.log('ok - jciBCA: waited for, with a limit; a missing event file changes nothing');

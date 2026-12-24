@@ -40,6 +40,12 @@ const t = r.got.find(x => x !== 'old\n');
 assert.match(t, /^version=9 touch=driving band=5\nup=812.50 ign= state=770 jciAAPA=9000kB\/21thr memfree\/cached=5000\/7000 load=1.25\nup=/);
 assert.match(t, /--- shim\ntouch=on\n[\s\S]*--- audio\n13:32 [\s\S]*--- kernel\nOut of memory: kill process 77\n$/);
 assert.ok(t.length < 16001 && !/private|02:00/.test(t));
+// 1.4.2: a session that drops within seconds, and the services that restarted.
+r = run(`OUT=$WORK; mkdir -p $CRASH_DIR $WAA_ROOT/tmp; echo 000 > $AAWL/state
+printf '%s\\n' '1,jciBCA,SM_SVC_CMD_STARTED,35.6' 'Not available,ServiceManager,SM_SERVER_CMD_RUNNING,57.2' '9,jciBCA,SM_SVC_CMD_STOPPED,128.6' '9,jciBCA,SM_SVC_HANDSHAKE_DONE,128.9' '9,jciBCA,SM_SVC_CMD_STARTED,129.6' > $WAA_ROOT/tmp/smevents.txt
+session_watch_start; sleep 2; echo 770 > $AAWL/state; sleep 3; echo 768 > $AAWL/state; sleep 3; crash_write; session_watch_stop; echo 770 > $AAWL/state; sleep 2; cat $OUT/sessions.txt; cat $CRASH_DIR/last.txt`);
+assert.match(r.out, /^812.50 state=none->000\n812.50 state=000->770\n812.50 state=770->768\nversion=/);
+assert.match(r.out, /--- sessions\n812.50 state=none->000\n812.50 state=000->770\n812.50 state=770->768\n--- services\n128.6 jciBCA STOPPED\n129.6 jciBCA STARTED\n--- shim\n/);
 // A stick that cannot be written keeps the log on the car.
 r = run('mkdir -p $CRASH_DIR; crash_write; crash_recover $U/missing; have'); assert.equal(r.out, 'have\n');
 // If the script is killed, the writer ends by itself.

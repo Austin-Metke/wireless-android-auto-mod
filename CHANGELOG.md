@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.2
+- Installed: the phone is answered only once the car's Bluetooth connection manager has
+  restarted, which happens about 20 seconds after the mod's own Bluetooth restart. A phone
+  that connected at that moment had to try twice.
+- The saved logs now show every session drop and which of the car's services restarted.
+
 ## 1.4.1
 - The picture fix of 1.3.3.
 - Installed: Android Auto comes up sooner. The dongle's network is set up while the car
