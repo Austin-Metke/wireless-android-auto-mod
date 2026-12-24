@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.3
+- Fixes INSTALL over an older version sometimes saying "Installed" although nothing
+  started afterwards. INSTALL now moves the old version aside first and checks that every
+  file is in its place before it says "Installed". If you were affected, choose INSTALL again.
+
 ## 1.4.2
 - Installed: the phone is answered only once the car's Bluetooth connection manager has
   restarted, which happens about 20 seconds after the mod's own Bluetooth restart. A phone

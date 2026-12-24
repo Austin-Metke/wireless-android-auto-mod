@@ -523,7 +523,7 @@ if (cmd === 'jci-dialog') {
         // behind. Post-create lines (update_info and later) arrive only via
         // the waa-handshake branch below, in the real order: nothing the
         // phone has not done yet is visible before the handshake runs.
-        const status = ['shim=1.4.2'];
+        const status = ['shim=1.4.3'];
         if (fs.existsSync(path.join(aawl, 'touch'))) status.push('touch=on');
         if (mode === 'stock-missing') status.push('load=dlopen-failed');
         else {

@@ -49,6 +49,17 @@ write_hook() {
     [ "$(sha "$T")" = "$want" ] || die "Boot script check failed. Run UNINSTALL before restarting."
     root_ro
 }
+# 1.4.3: the mod that is already running may add a last line to its log while
+# its folder is being deleted. The folder then survived, the new one was moved
+# INTO it, and nothing started any more. So the old folder is renamed first:
+# from that moment the running copy cannot find it.
+set_aside() {
+    rm -rf "$D.old" && { [ ! -e "$D" ] || mv "$D" "$D.old"; } && [ ! -e "$D" ]
+}
+in_place() {
+    [ ! -e "$D/${N##*/}" ] && cmp -s "$P/PAYLOAD.SHA256" "$D/payload/PAYLOAD.SHA256" || return 1
+    while read -r h f; do [ "$(sha "$D/payload/$f")" = "$h" ] || return 1; done < "$P/PAYLOAD.SHA256"
+}
 version() {
     printf '%s%s' "$(sed -n 's/^JCI_SW_VER="*\([^"]*\).*/\1/p' "$R/jci/version.ini" | tr -d '\r')" \
         "$(sed -n 's/^JCI_SW_VER_PATCH="*\([^"]*\).*/\1/p' "$R/jci/version.ini" | tr -d '\r')"
@@ -70,7 +81,7 @@ install)
         k=$(tr -d '\r' < "$P/WAA-SSH.pub" 2>/dev/null | grep -E '^(ssh-rsa|ssh-ed25519|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/=]{20,}( |$)')
         [ -n "$k" ] && [ "$(echo "$k" | wc -l)" = 1 ] || die "ethernet_ssh is on, but WAA-SSH.pub is missing or not valid."
     fi
-    rm -rf "$N"
+    rm -rf "$N" "$D.old"
     [ "$(free_kb "$R/tmp/mnt/data_persist")" -ge 61440 ] || die "The car needs 60 MB of free storage for this."
     ( umask 077; mkdir -p "$N/payload" ) || die "The car's data partition is full or read-only."
     # Only the mod's own files, the settings and the Wi-Fi name and password:
@@ -95,8 +106,11 @@ install)
     sync
     # Files first, hook last: a power cut in between leaves a stock boot, or
     # an installed hook that finds no files and does nothing.
-    rm -rf "$D"
-    mv "$N" "$D" && sync || die "Could not place the files on the car."
+    set_aside && mv "$N" "$D" && sync && in_place || {
+        rm -rf "$N"
+        die "Could not place the files on the car. Try INSTALL again."
+    }
+    rm -rf "$D.old"
     [ "$(sha "$T")" = "$(sha "$HERE/stage_gap2.hooked.sh")" ] || write_hook "$HERE/stage_gap2.hooked.sh"
     echo installed ;;
 uninstall)
@@ -109,7 +123,8 @@ uninstall)
         rm -f "$R/tmp/waa-stock.sh"
     fi
     # Hook first, files last: a power cut in between is harmless.
-    rm -rf "$D" "$D.new" "$CRASH"
+    set_aside
+    rm -rf "$D" "$D.old" "$D.new" "$CRASH"
     sync
     [ "$(hook_state)" = stock ] && [ ! -e "$D" ] || die "Uninstall is not complete. Try again."
     echo uninstalled ;;

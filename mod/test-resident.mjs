@@ -85,6 +85,21 @@ const T = {
       if (o.hook) { assert.notEqual((await c.res('uninstall')).out, 'uninstalled'); assert.equal(c.hook(), h); }
     }
   },
+  async 'the running mod writes to its log during INSTALL and UNINSTALL'(k) {
+    const c = k(car()), whole = () => { assert.ok(c.has('payload/boot.sh')); for (const x of ['.new', '.old']) assert.ok(!fs.existsSync(c.D + x), x); assert.ok(!c.has('waa.new')); };
+    assert.equal((await c.install()).out, 'installed');
+    // Like boot.sh: it only appends, it never makes the folder.
+    c.sh(['-c', `while :; do echo '420 stop: replaced' >> ${c.D}/boot.log; done`]);
+    for (let i = 0; i < 4; i++) {
+      fs.mkdirSync(`${c.D}/runs/1`, { recursive: true }); for (let j = 0; j < 300; j++) fs.writeFileSync(`${c.D}/runs/1/${j}`, 'x');
+      assert.equal((await c.install()).out, 'installed'); whole(); assert.ok(c.has('runs/1/299'), 'logs kept');
+      fs.truncateSync(`${c.D}/boot.log`);
+    }
+    assert.equal((await c.res('uninstall')).out, 'uninstalled'); assert.ok(!fs.existsSync(c.D)); assert.equal(c.hook(), STOCK);
+    // The state the old installer could leave behind is repaired.
+    c.kill(); assert.equal((await c.install()).out, 'installed'); fs.renameSync(c.D, `${c.D}.x`); fs.mkdirSync(c.D); fs.writeFileSync(`${c.D}/boot.log`, 'x\n'); fs.renameSync(`${c.D}.x`, `${c.D}/waa.new`);
+    assert.equal((await c.install()).out, 'installed'); whole();
+  },
   async 'power cut before the rename leaves a stock boot'(k) {
     const c = k(car()); assert.equal((await c.install({ WAA_FAULT: 'before-rename' })).code, 9); assert.equal(c.hook(), STOCK); assert.equal(c.wd(), '0');
     assert.equal((await c.install()).out, 'installed'); assert.deepEqual(fs.readdirSync(path.join(c.r, 'jci/scripts')), ['stage_gap2.sh']);
