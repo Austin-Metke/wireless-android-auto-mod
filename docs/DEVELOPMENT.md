@@ -33,7 +33,8 @@ Also needs `qemu-arm-static` and bubblewrap.
 export WAA_USBWIFI_KO=/path/8821au.ko              # the tests need it too
 node mod/test.mjs ROOTFS launcher --usbwifi-only   # dongle runs, start to finish
 node mod/test.mjs ROOTFS launcher                  # everything; over an hour
-for t in hold settings touch touch-lockout video-unlock crash-log dialog-text; do node mod/test-$t.mjs ROOTFS; done
+for t in hold settings touch touch-lockout video-unlock fast-start crash-log dialog-text; do node mod/test-$t.mjs ROOTFS; done
+node mod/test-resident.mjs ROOTFS OUT/usb          # install, update, uninstall
 ```
 
 The tests emulate the car's programs. They cannot show how the hardware behaves.

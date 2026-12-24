@@ -11,6 +11,9 @@ itself every time you start the car. You can uninstall it at any time.
 
 **Compatibility:** firmware 74.00.324A. It has only been run on a 2016 Mazda CX-5.
 
+**This is a beta.** It works day to day in that one car, but short stutters and an
+occasional dropped connection still happen. See [Problems](#problems).
+
 Independent project. Not affiliated with Mazda, Google or TouchTune.
 
 ## What you need
@@ -50,12 +53,15 @@ The dongle stays in the car's USB port
 ## Use
 
 Start the car with the dongle plugged in and the phone's Bluetooth and Wi-Fi on.
-Android Auto appears about one and a half to two minutes later. Bluetooth may drop
-for a moment while the mod starts.
+Android Auto appears about two to two and a half minutes later. Bluetooth may drop
+for a moment while the mod starts, so leave the phone alone until the picture is there.
+After a short stop it comes back much sooner.
 
 - **To skip it for a drive:** unplug the dongle before you start the car.
 - **To stop it during a drive:** unplug the dongle. Plug it back in to start again.
 - **To change settings:** edit `settings.txt` on the stick and choose **INSTALL** again.
+- **To update:** put the new version on the stick, unplug the dongle, wait a few minutes
+  for the mod to stop and choose **INSTALL**. You do not need to uninstall first.
 
 ## Uninstall
 
@@ -92,9 +98,10 @@ password from the car. A factory reset may not remove the mod.
 | "settings.txt line N not understood" | Fix that line. The default was used, except for `touch`, which stays off. |
 | Android Auto does not appear | Wait three minutes: after a failed start the mod waits longer. Check that the dongle is pushed in and has a supported chip, and that the phone's Bluetooth and Wi-Fi are on. |
 | It still does not appear | The mod may have turned itself off. Choose **INSTALL** again. |
+| Android Auto appears, then disconnects | Give it a minute to reconnect. If it does not, turn the phone's Bluetooth off and on. |
 | The connection is unstable | Set `wifi_band = 2.4`. |
 | The session ended after the dongle came loose | Push the dongle in firmly and give it two or three minutes. If nothing happens, restart the car. |
-| The screen is black after switching the car off and on | Wait three minutes, then restart the car. Please report it in an issue. |
+| Sound but a black screen | Wait 30 seconds, then turn the phone's Bluetooth off and on. If that does not help, restart the car. Please report it in an issue. |
 | Music stays silent after a Gemini question | Restart the car. |
 | The head unit restarts during a session | Set `crash_log = on`. If it happens again, choose **SAVE LOGS** and attach the newest file in `logs` to an issue. |
 
