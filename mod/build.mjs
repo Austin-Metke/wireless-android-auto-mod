@@ -12,7 +12,7 @@ import { pinned } from './launcher-pins.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const hash = data => createHash('sha256').update(data).digest('hex');
-export const RESIDENT = ['boot.sh', 'rescue.sh', 'resident.sh', 'stage_gap2.hooked.sh', 'usb-ids.txt'];
+export const RESIDENT = ['boot.sh', 'early.sh', 'rescue.sh', 'resident.sh', 'stage_2.hooked.sh', 'stage_gap2.hooked.sh', 'usb-ids.txt'];
 export const LIB_SHA256 = 'e9eb5e0d42719c98efc5ef86a270b4b3c86467aced55d4c8158bd99e06bbd436';
 const symbols = file => execFileSync('readelf', ['--dyn-syms', '-W', file], { encoding: 'utf8' })
   .split('\n').map(line => line.trim().split(/\s+/)).filter(f => /^[0-9]+:$/.test(f[0]));
@@ -318,7 +318,7 @@ export function build(launcherDir, rootfs, output, usbWifiKo = process.env.WAA_U
       'Its complete corresponding source is the driver-source archive published next to this download. Licence text: GPL-2.0.txt.\n' : '') +
     'Handshake protocol derived from nisargjhaveri/WirelessAndroidAutoDongle (GPL-3.0-or-later).\n' +
     'Unmodified TouchTune launcher: https://github.com/Miatafy/TouchTune (GPL-3.0-or-later).\n' +
-    'INSTALL changes one startup file on the car, /jci/scripts/stage_gap2.sh, and UNINSTALL restores it. RUN ONCE changes nothing permanently.\n'));
+    'INSTALL changes two startup files on the car, /jci/scripts/stage_gap2.sh and /jci/scripts/stage_2.sh, and UNINSTALL restores them. RUN ONCE changes nothing permanently.\n'));
 
   const runtime = ['install-patches.sh', 'aawl-shim.so', 'aac-hook.bin', 'pty-watch.awk', 'throughput-watch.awk', 'tx-trace.sh', 'tx-trace.awk', 'join-watch', 'wl-cca',
     'waa-handshake', 'TOUCHTUNE.ID', 'LAUNCHER.NAME', 'jci-autoupdate', ...(usbWifiKo ? ['8821au.ko', ...RESIDENT] : [])];

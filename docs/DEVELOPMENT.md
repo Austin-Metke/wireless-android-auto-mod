@@ -3,7 +3,7 @@
 | Folder | Contents |
 |---|---|
 | `mod/` | `stick.sh` (the script the car runs), `shim.c` and `touch.h` (wrapper library), `responder.c` (Bluetooth handshake), helpers, packager and tests |
-| `mod/resident.sh`, `boot.sh`, `rescue.sh`, `stage_gap2.hooked.sh` | Permanent install: installer and uninstaller, supervisor at boot, rescue SSH, startup hook |
+| `mod/resident.sh`, `boot.sh`, `early.sh`, `rescue.sh`, `stage_gap2.hooked.sh`, `stage_2.hooked.sh` | Permanent install: installer and uninstaller, supervisor at boot, early start, rescue SSH, the two startup hooks |
 | `launcher/` | Unmodified TouchTune launcher files, checked by hash |
 | `driver/` | Dongle driver build |
 
@@ -35,6 +35,7 @@ node mod/test.mjs ROOTFS launcher --usbwifi-only   # dongle runs, start to finis
 node mod/test.mjs ROOTFS launcher                  # everything; over an hour
 for t in hold settings touch touch-lockout video-unlock fast-start crash-log dialog-text; do node mod/test-$t.mjs ROOTFS; done
 node mod/test-resident.mjs ROOTFS OUT/usb          # install, update, uninstall
+node mod/test-early.mjs ROOTFS OUT/usb             # early start
 ```
 
 The tests emulate the car's programs. They cannot show how the hardware behaves.

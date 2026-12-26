@@ -12,6 +12,7 @@ CRASH=$R/tmp/mnt/data_persist/waa-crash
 DIALOG=$R/jci/tools/jci-dialog
 TICK=${WAA_TICK:-5}
 GOOD_SECS=${WAA_GOOD_SECS:-60}
+CONN_SECS=${WAA_CONN_SECS:-10}
 if [ -z "$R" ]; then
     # Normally inherited from the service manager; the pop-ups need it.
     [ -n "$XDG_RUNTIME_DIR" ] || . /etc/profile >/dev/null 2>&1
@@ -35,7 +36,6 @@ LOGS=off
 say() { [ "$ROOM" = 1 ] || return 0; printf '%s %s\n' "$(uptime_s)" "$1" >> "$D/boot.log"; }
 stop() { say "stop: $1"; sync; exit 0; }
 num() { local v=; read -r v < "$1" 2>/dev/null; case "$v" in ''|*[!0-9]*) v=0 ;; esac; echo "$v"; }
-sha() { openssl dgst -sha256 "$1" 2>/dev/null | sed 's/.* //'; }
 # One pop-up, once the screen is up, gone again after 20 s.
 notice() {
     local pid
@@ -79,6 +79,7 @@ if [ -f "$D/attempt" ]; then
     fi
     rm -f "$D/attempt"
     : > "$D/slow-start"
+    echo $(($(num "$D/slow-count") + 1)) > "$D/slow-count"
     say "unfinished start: gap $gap, crashes $(num "$D/crashes"), early ends $(num "$D/early")"
     if [ "$(num "$D/crashes")" -ge 2 ] || [ "$(num "$D/early")" -ge 6 ]; then
         : > "$D/disabled"
@@ -88,6 +89,63 @@ if [ -f "$D/attempt" ]; then
     fi
     sync
 fi
+# 1.6.0: an early start (early.sh) that did not end well. "early-used" is written
+# before it touches anything and removed once it has worked, so a file from an
+# earlier boot means that boot ended before that. Back within 3 minutes counts
+# as a crash. Two crashes, or six starts that just ended early, and the early
+# way stays off until the next INSTALL; the mod itself goes on as before.
+E=$R/tmp/waa-early
+early_off() { : > "$D/no-early"; rm -f "$D/try" "$D/early-used"; say "early start off: $1"; sync; }
+if [ -f "$D/early-used" ] && [ ! -d "$E" ]; then
+    last=$(num "$D/early-used") now=$(rtc_s) gap=unknown
+    [ "$last" = 0 ] || [ "$now" = 0 ] || gap=$((now - $(uptime_s) - last))
+    if [ "$gap" != unknown ] && [ "$gap" -ge -10 ] && [ "$gap" -le 180 ]; then
+        echo $(($(num "$D/early-crashes") + 1)) > "$D/early-crashes"
+    else
+        echo $(($(num "$D/early-ends") + 1)) > "$D/early-ends"
+    fi
+    rm -f "$D/early-used"
+    say "unfinished early start: gap $gap, crashes $(num "$D/early-crashes"), ends $(num "$D/early-ends")"
+    if [ "$(num "$D/early-crashes")" -ge 2 ] || [ "$(num "$D/early-ends")" -ge 6 ]; then early_off unfinished; fi
+    sync
+fi
+[ ! -s "$E/state" ] || say "early: $(tr '\n' ' ' < "$E/state" | sed 's/ $//')"
+# After a good start: the next one may be early. An early one that brought no
+# connection although the phone had called ("early-bad", install-patches.sh)
+# counts; two of them turn the early way off.
+early_arm() {
+    if [ "$EARLY" = 1 ]; then
+        rm -f "$D/early-used"
+        [ -e "$D/early-bad" ] || rm -f "$D/early-crashes" "$D/early-ends"
+    fi
+    early_try
+}
+# install-patches.sh leaves "early-bad" when the phone took no answer until BDS
+# was restarted. Two such early starts in a row, without one that connected by
+# itself in between, end the early way.
+early_bads() {
+    if [ -e "$D/early-bad" ]; then
+        current || return 0
+        rm -f "$D/early-bad"
+        BAD=1
+        echo $(($(num "$D/early-bads") + 1)) > "$D/early-bads"
+        [ "$(num "$D/early-bads")" -lt 2 ] || early_off "no connection"
+    elif [ "$BAD" = 0 ] && [ -e "$D/early-bads" ] && grep -q ' viewing-start$' "$RUN/WAA-STEP5C-RUN1/marks.txt" 2>/dev/null; then
+        rm -f "$D/early-bads"
+    fi
+}
+# The kit is saved once the phone has connected, which can be long after the
+# start was called good: asked again on every round.
+early_try() {
+    [ "$EARLY" = 0 ] || early_bads
+    [ ! -e "$D/try" ] && [ ! -e "$D/no-early" ] && [ -f "$D/kit/KIT.SHA256" ] && current || return 0
+    : > "$D/try"
+    sync
+}
+# 1.6.0: a failed start makes the next one slow. A good slow one clears that
+# again (before, it stayed for good); after the third failure it stays.
+slow_mark() { : > "$D/slow-start"; echo $(($(num "$D/slow-count") + 1)) > "$D/slow-count"; }
+slow_clear() { [ ! -e "$D/slow-start" ] || [ "$(num "$D/slow-count")" -ge 3 ] || rm -f "$D/slow-start"; }
 started_ok() { rm -f "$D/attempt" "$D/crashes" "$D/early"; sync; }
 
 V=$(sed -n 's/^JCI_SW_VER="*\([^"]*\).*/\1/p' "$R/jci/version.ini" | tr -d '\r')$(sed -n 's/^JCI_SW_VER_PATCH="*\([^"]*\).*/\1/p' "$R/jci/version.ini" | tr -d '\r')
@@ -107,9 +165,12 @@ IDS=" $(tr '\r\n' '  ' < "$P/usb-ids.txt") "
 ME=$(stat -c %i "$P/boot.sh")
 current() { [ "$(stat -c %i "$P/boot.sh" 2>/dev/null)" = "$ME" ] && [ ! -e "$D/disabled" ]; }
 payload_ok() {
-    ( cd "$P" && [ -s PAYLOAD.SHA256 ] && while read -r h f; do
-        [ "$(sha "$f")" = "$h" ] || exit 1
-    done < PAYLOAD.SHA256 )
+    # One openssl for all files: one for each took seconds during the car's start.
+    ( cd "$P" && [ -s PAYLOAD.SHA256 ] || exit 1
+      set --
+      want=
+      while read -r h f; do want="$want $h"; set -- "$@" "$f"; done < PAYLOAD.SHA256
+      [ "$#" -gt 0 ] && [ "$(echo $(openssl dgst -sha256 "$@" 2>/dev/null | sed 's/^.*)= *//'))" = "$(echo $want)" ] )
 }
 # "logs = on": the newest three run folders of sessions that ended with the car
 # still on. At most 128 KB a file and 2 MB a folder.
@@ -131,6 +192,11 @@ save_run() {
     done
     sync
 }
+# 1.5.2: when is this storage there? Its device node is made just before it is
+# mounted; emmc_mount.ready is the car's own mark (about 24 s). Log only; an
+# early start comes before that mark and has logged its own time.
+a=$(stat -c %Z "$R/dev/mmcblk0p2" 2>/dev/null) b=$(stat -c %Y "$R/var/run/emmc_mount.ready" 2>/dev/null)
+case "$a:$b" in *[!0-9:]*|:*|*:) [ -s "$E/state" ] || say "storage: unknown" ;; *) say "storage: $((a - b)) s after emmc_mount" ;; esac
 cycles=0
 while :; do
     n=0
@@ -150,18 +216,24 @@ while :; do
     ( umask 077; mkdir "$RUN" ) && cp -p "$P"/* "$RUN/" && : > "$RUN/RESIDENT" || { rm -rf "$RUN"; stop copy; }
     slow=0
     [ ! -e "$D/slow-start" ] || slow=1
-    say "start $cycles, slow $slow"
-    ( cd "$RUN" && WAA_RESIDENT=1 WAA_SLOW_START=$slow WAA_USBWIFI_STAGED=1 exec sh "$RUN/install-patches.sh" </dev/null >/dev/null 2>&1 ) &
+    # The files put in place by early.sh are there for the first session only.
+    EARLY=0 BAD=0
+    [ ! -e "$E/done" ] || { mv "$E/done" "$E/adopted" && EARLY=1; }
+    say "start $cycles, slow $slow, early $EARLY"
+    ( cd "$RUN" && WAA_EARLY=$EARLY WAA_RESIDENT=1 WAA_SLOW_START=$slow WAA_USBWIFI_STAGED=1 exec sh "$RUN/install-patches.sh" </dev/null >/dev/null 2>&1 ) &
     pid=$!
-    good=0 ready=0
+    good=0 ready=0 conn=0
     while kill -0 "$pid" 2>/dev/null; do
         sleep "$TICK"
-        [ "$good" = 0 ] || continue
-        if [ "$ready" = 0 ]; then
-            if grep -q ' bds-ready$' "$RUN"/WAA-STEP5C-RUN1/marks.txt 2>/dev/null; then ready=$(uptime_s); fi
-        elif [ $(($(uptime_s) - ready)) -ge "$GOOD_SECS" ]; then
+        [ "$good" = 0 ] || { early_try; continue; }
+        # 1.6.2: a phone that has been connected for ten seconds is proof enough.
+        # Before, a restart by the driver soon after that looked like a crash.
+        if [ "$conn" = 0 ] && grep -q ' session-connected$' "$RUN"/WAA-STEP5C-RUN1/marks.txt 2>/dev/null; then conn=$(uptime_s); fi
+        if [ "$ready" = 0 ] && grep -q ' bds-ready$' "$RUN"/WAA-STEP5C-RUN1/marks.txt 2>/dev/null; then ready=$(uptime_s); fi
+        if { [ "$conn" != 0 ] && [ $(($(uptime_s) - conn)) -ge "$CONN_SECS" ]; } ||
+            { [ "$ready" != 0 ] && [ $(($(uptime_s) - ready)) -ge "$GOOD_SECS" ]; }; then
             good=1
-            current && started_ok
+            current && slow_clear && started_ok && early_arm
             say "running"
             continue
         fi
@@ -170,6 +242,8 @@ while :; do
     done
     wait "$pid" 2>/dev/null
     current && started_ok
+    # Over before it was called good, but the car's own state is back: no fault.
+    [ "$EARLY" = 0 ] || ! grep -q '^recovery=restored$' "$RUN/WAA-STEP5C-RUN1/report.txt" 2>/dev/null || ! current || rm -f "$D/early-used"
     REP="$RUN/WAA-STEP5C-RUN1/report.txt"
     result=$(sed -n 's/^result=//p' "$REP" 2>/dev/null | tail -n 1)
     recovery=$(sed -n 's/^recovery=//p' "$REP" 2>/dev/null | tail -n 1)
@@ -179,7 +253,7 @@ while :; do
     current || exit 0
     say "ended: ${result:-none} ${ack:-none} ${recovery:-none}"
     # A fault: wait the full two minutes from the next start on.
-    [ "$ack:$recovery" = dongle-out:restored ] || ! current || : > "$D/slow-start"
+    [ "$ack:$recovery" = dongle-out:restored ] || ! current || slow_mark
     case "$recovery" in restored|not-needed) ;; *) stop "stock state not confirmed" ;; esac
     # Unplugged (or a loose contact): start again when it is back. Any other
     # end is a fault; one try per drive is enough.

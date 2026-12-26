@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -29,6 +30,17 @@ for (const rel of ['bin/busybox', 'usr/bin/openssl']) {
   catch { throw new Error(`${rel} in ${rootfs} is missing or not executable: extract the rootfs with its file modes`); }
 }
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'waa-step5c-tests-'));
+// A failed case can leave a session behind that waits for its phone for ever and
+// slows down everything after it: stop whatever still runs in this work folder.
+process.on('exit', () => {
+  for (let round = 0, left = 1; left && round < 5; round++) {
+    left = 0;
+    for (const p of fs.readdirSync('/proc')) {
+      if (!/^[0-9]+$/.test(p) || +p === process.pid) continue;
+      try { if (fs.readFileSync(`/proc/${p}/environ`, 'latin1').includes(`WAA_ROOT=${work}/`)) { process.kill(+p, 'SIGKILL'); left++; } } catch {}
+    }
+  }
+});
 const bin = path.join(work, 'bin');
 fs.mkdirSync(bin);
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
@@ -61,6 +73,7 @@ const ARM = ['--target=armv7a-linux-gnueabi', '-march=armv7-a', '-marm', '-mfloa
 try {
   if (!usbwifiOnly) {
   execFileSync(process.execPath, [path.join(here, 'test-video-replay.mjs')], { stdio: 'inherit' });
+  execFileSync(process.execPath, [path.join(here, 'test-picture.mjs'), rootfs], { stdio: 'inherit' });
   ok('production projection replay guards and stock-handler arguments');
   execFileSync(process.execPath, [path.join(here, 'test-tx-trace.mjs'), rootfs], { stdio: 'inherit' });
   ok('bounded TX trace parsing, privacy and debug restoration');
@@ -94,12 +107,16 @@ try {
     .includes(`const status = ['shim=${shippedVersion}']`), 'double tracks the shipped shim version');
   ok('CMU shell syntax; reproducible package and shim; pinned launcher');
 
+  // The early-start parts e to h leave these to the other parts.
+  if (!/^[e-j]$/.test(process.env.WAA_TEST_PART || '')) {
   execFileSync(process.execPath, [path.join(here, 'test-resident.mjs'), rootfs, path.join(work, 'package/usb')], { stdio: 'inherit' });
-  ok('installer, boot supervisor and uninstaller on a fake car tree');
+  execFileSync(process.execPath, [path.join(here, 'test-early.mjs'), rootfs, path.join(work, 'package/usb')], { stdio: 'inherit' });
+  ok('installer, boot supervisor, early start and uninstaller on a fake car tree');
   execFileSync(process.execPath, [path.join(here, 'test-fast-start.mjs'), rootfs], { stdio: 'inherit' });
   ok('faster start: services settled first, 120 s otherwise');
   execFileSync(process.execPath, [path.join(here, 'test-voice-tail.mjs'), rootfs], { stdio: 'inherit' });
   ok('voice replies: only the two audio constants change');
+  }
 
   if (!usbwifiOnly) {
   // ---- The shipped shim binary on the CMU's loader ----
@@ -180,7 +197,6 @@ unsigned waa_t_update(unsigned h, unsigned ui) {
    * NULL, so the fake does the same: passing the value crashes here. */
   waa_t_update_hptr = h;
   waa_t_update_hderef = *(unsigned *)h;
-  waa_t_update_calls++;
   waa_t_update_type = r32(p, 0);
   copy(waa_t_update_ip, p + 4, 128);
   waa_t_update_port = r32(p, 4 + 0x80);
@@ -191,6 +207,9 @@ unsigned waa_t_update(unsigned h, unsigned ui) {
   waa_t_update_nchan = r32(p, 4 + 0x288);
   waa_t_update_ch0 = r32(p, 4 + 0x28c);
   waa_t_update_rcvbuf = r32(p, 4 + 0x2b4);
+  /* Counted last: the test host reads the values as soon as it sees the count. */
+  __sync_synchronize();
+  waa_t_update_calls++;
   return waa_t_update_rc;
 }
 unsigned waa_t_start(unsigned h, unsigned si) {
@@ -199,13 +218,15 @@ unsigned waa_t_start(unsigned h, unsigned si) {
   static const unsigned off[12] = {0xd8, 0xdc, 0xe0, 0xe4, 0xec, 0xf0, 0xf4, 0xf8, 0x114, 0x118, 0x11c, 0x120};
   waa_t_start_hptr = h;
   waa_t_start_hderef = *(unsigned *)h;
-  waa_t_start_calls++;
   waa_t_start_type = r32(p, 0x14);
   copy(waa_t_start_name, p + 0x14 + 4, 64);
   copy(waa_t_start_serial, p + 0x14 + 0x44, 64);
   waa_t_start_b10 = (unsigned)(unsigned char)p[0x10];
   waa_t_start_b11 = (unsigned)(unsigned char)p[0x11];
   for (k = 0; k < 12; k++) waa_t_start_tmpl[k] = r32(p, off[k]);
+  /* Counted last: the test host reads the values as soon as it sees the count. */
+  __sync_synchronize();
+  waa_t_start_calls++;
   return waa_t_start_rc;
 }
 `;
@@ -251,7 +272,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     path.join(rootfs, 'lib/libm.so.6'),
     path.join(rootfs, 'lib/libdl.so.2'), path.join(rootfs, 'lib/libc.so.6')]);
   const aawl = path.join(overlay, 'tmp/waa-aawl');
-  const runHost = (mode, real, conf = null, timeout = 30000, observe = false, files = {}) => {
+  const runHost = (mode, real, conf = null, timeout = 30000, observe = false, files = {}, wrap = []) => {
     fs.rmSync(path.join(overlay, 'tmp'), { recursive: true, force: true });
     fs.mkdirSync(aawl, { recursive: true });
     fs.writeFileSync(path.join(aawl, 'status'), '');
@@ -262,7 +283,8 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     if (conf) fs.writeFileSync(path.join(aawl, 'wireless.conf'), conf);
     if (observe) fs.writeFileSync(path.join(aawl, 'observe'), 'observe\n');
     for (const [name, body] of Object.entries(files)) fs.writeFileSync(path.join(aawl, name), body);
-    const run = spawnSync(qemu, ['-L', overlay, path.join(overlay, 'host'), mode], {
+    const [cmd, ...pre] = [...wrap, qemu];
+    const run = spawnSync(cmd, [...pre, '-L', overlay, path.join(overlay, 'host'), mode], {
       env: { PATH: '/usr/bin:/bin', LD_LIBRARY_PATH: '/shim' }, encoding: 'utf8', timeout,
     });
     return { ...run, status: run.status, log: fs.readFileSync(path.join(aawl, 'status'), 'utf8') };
@@ -284,24 +306,24 @@ unsigned waa_t_start(unsigned h, unsigned si) {
   let run = runHost('fake', path.join(arm, 'fake.so'));
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.equal(run.stdout, `fake checked=${names.length} failures=0\n`);
-  assert.equal(run.log, `shim=1.4.3\nload=ok\nwireless=disabled\ncreate_session=${createWant}\nattr_path=stock\n${sfsSweep}\nsetattr=before-create\ncert_time=before-start\n${startSweep}\n`);
+  assert.equal(run.log, `shim=1.6.6\nload=ok\nwireless=disabled\ncreate_session=${createWant}\nattr_path=stock\n${sfsSweep}\nsetattr=before-create\ncert_time=before-start\n${startSweep}\n`);
   ok('ARM shim: all 236 exports forward; create forces wifiInfo NULL and gates on wireless.conf; cert-time and stream-focus sweep noted');
 
   run = runHost('missing', null);
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.equal(run.stdout, 'missing returns=-1\n');
-  assert.equal(run.log, 'shim=1.4.3\nload=dlopen-failed\nwireless=disabled\ncreate_session=-1\nattr_path=stock\njstart=-1\n');
+  assert.equal(run.log, 'shim=1.6.6\nload=dlopen-failed\nwireless=disabled\ncreate_session=-1\nattr_path=stock\njstart=-1\n');
   ok('ARM shim: no stock copy means -1 from every call, never a crash');
 
   run = runHost('load', path.join(arm, 'fake-partial.so'));
   assert.equal(run.status, 0, run.stdout + run.stderr);
-  assert.equal(run.log, 'shim=1.4.3\nload=missing-1\n');
+  assert.equal(run.log, 'shim=1.6.6\nload=missing-1\n');
   ok('ARM shim: a stock copy lacking a symbol is reported as missing-1');
 
   run = runHost('real', stockLib);
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.equal(run.stdout, 'real length=8\n');
-  assert.equal(run.log, 'shim=1.4.3\nload=ok\n');
+  assert.equal(run.log, 'shim=1.6.6\nload=ok\n');
   ok('ARM shim: the stock 324A library loads behind it and stock code answers through it');
 
   // ---- Regression: the car-run-1 reset ----
@@ -333,14 +355,22 @@ unsigned waa_t_start(unsigned h, unsigned si) {
   });
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.equal(run.stdout, 'dlopen-ok\n');
-  assert.equal(fs.readFileSync(path.join(aawl, 'status'), 'utf8'), 'shim=1.4.3\nload=ok\n');
+  assert.equal(fs.readFileSync(path.join(aawl, 'status'), 'utf8'), 'shim=1.6.6\nload=ok\n');
   ok('ARM shim: the real jciAAPA plugin loads through it under dlopen(RTLD_NOW) like sm_svclauncher');
 
   run = runHost('passthrough', path.join(arm, 'fake-record.so'));
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.equal(run.stdout, 'passthrough wifi=0 swapped=0 updates=0\n');
-  assert.match(run.log, /^shim=1\.4\.3\nload=ok\nwireless=disabled\ncreate_session=0\nattr_path=stock\n$/);
+  assert.match(run.log, /^shim=1\.6\.6\nload=ok\nwireless=disabled\ncreate_session=0\nattr_path=stock\n$/);
   ok('ARM shim: without wireless.conf the callback table passes through unswapped');
+
+  // 1.6.0: started by early.sh before the network exists. The callbacks are in
+  // place, nothing is asked of aap_service, and once wireless.conf appears the
+  // same session goes on exactly as if it had been there from the start.
+  run = runHost('waiting', path.join(arm, 'fake-record.so'), null, 60000, false, { early: '' });
+  assert.equal(run.status, 0, run.stdout + run.stderr); assert.equal(run.stdout, 'waiting ok\n');
+  assert.match(run.log, /\nwireless=waiting\ncreate_session=0\n/); assert.doesNotMatch(run.log, /wireless=enabled|update_info/);
+  ok('ARM shim 1.6.0: early start waits for the network details: every callback is passed on, nothing is asked of aap_service');
 
   const wirelessConf = 'ssid=AA-test\npsk=synthetic-passphrase\nbssid=02:00:00:00:00:01\nif=lo\nip=127.0.0.1\n';
   // 1.0.60: CONNECTING drop -> stop; 279 -> stop and one retry; CONNECTED drop untouched.
@@ -361,7 +391,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
   run = runHost('wireless', path.join(arm, 'fake-record.so'), wirelessConf, 60000);
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.equal(run.stdout, 'wireless ok update=2 start=2 swallowed=2 forwarded=6 hooks=4 cert=2 drops=3 sfs=3 errs=6\n');
-  for (const line of ['shim=1.4.3', 'load=ok', 'attr=stock', 'wireless=enabled', 'create_session=0',
+  for (const line of ['shim=1.6.6', 'load=ok', 'attr=stock', 'wireless=enabled', 'create_session=0',
     'update_info=0', 'tcp_conn', 'start_session=0', 'session=768', 'session=770', 'session=771',
     'video_proj=no-map',
     'stream_req', 'projection', 'audio_state', 'cert_time=self', 'clock=set',
@@ -370,6 +400,16 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     'err=other:-', 'err=5:-', 'err=6:other', 'sfs=0:7:0', 'sfs=1:0:257', 'sfs=0:8:other'])
     assert.ok(run.log.split('\n').includes(line), `${line} in:\n${run.log}`);
   const occurrences = (log, line) => log.split('\n').filter(l => l === line).length;
+  {
+    const late = path.join(overlay, 'late.conf'); fs.writeFileSync(late, wirelessConf);
+    const k = spawn('sh', ['-c', `sleep 4; cp ${late} ${aawl}/wireless.new && mv ${aawl}/wireless.new ${aawl}/wireless.conf`], { stdio: 'ignore' });
+    // qemu -L remembers a missing file as /tmp/..., so that name must lead there too.
+    const early = runHost('wireless', path.join(arm, 'fake-record.so'), null, 60000, false, { early: '' },
+      ['/usr/bin/bwrap', '--dev-bind', '/', '/', '--tmpfs', '/tmp', '--bind', work, work, '--bind', aawl, '/tmp/waa-aawl']); k.kill();
+    assert.equal(early.status, 0, early.stdout + early.stderr + early.log); assert.equal(early.stdout, run.stdout, 'same calls as a normal start');
+    const l = early.log.split('\n'); assert.ok(l.indexOf('wireless=waiting') >= 0 && l.indexOf('wireless=waiting') < l.indexOf('wireless=enabled') && l.indexOf('wireless=enabled') < l.indexOf('update_info=0'), early.log);
+    ok('ARM shim 1.6.0: details that arrive later give the same session as a normal start');
+  }
   assert.equal(occurrences(run.log, 'cert_time=self'), 1, `self-supplied once in:\n${run.log}`);
   // Transition trail in arrival order: 300 forward, 303 swallow, 303
   // swallow, 302 forward, busy 303 forward, then three 300s.
@@ -606,7 +646,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     // Static CPU sources for the hold-bracket snapshots: unchanging, so the
     // hold deltas are 0 and the guards are what get exercised. aap_service
     // is pid 3396 (utime 50, stime 30).
-    if (usbWifi?.resident) { for (const d of ['jci/scripts', 'tmp/mnt/data_persist']) fs.mkdirSync(path.join(root, d), { recursive: true }); fs.writeFileSync(path.join(root, 'jci/scripts/stage_gap2.sh'), '#!/bin/sh\n\n', { mode: 0o755 }); }
+    if (usbWifi?.resident) { for (const d of ['jci/scripts', 'tmp/mnt/data_persist']) fs.mkdirSync(path.join(root, d), { recursive: true }); for (const f of ['stage_gap2.sh', 'stage_2.sh']) fs.writeFileSync(path.join(root, 'jci/scripts', f), '#!/bin/sh\n\n', { mode: 0o755 }); }
     if (usbWifi?.settings) {
       // settings.txt turns on FPS-30 and may lift the touch lockout.
       fs.mkdirSync(path.join(root, 'etc'), { recursive: true });
@@ -797,7 +837,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
         assert.ok(at('ap-ready') < at('fw-stats-pre'), `${mode}: pre pass after the AP is up`);
       }
       const restored = report.includes('recovery=restored');
-      const pairs = [];
+      const pairs = [], earlyAapa = /^early_aapa=1$/m.test(report);
       if (wired) {
         // No AP and no BDS: the shim restart, the recording, the restore.
         pairs.push(['copy-ready', 'bind-mounted'], ['bind-mounted', 'restart1-sent'],
@@ -808,15 +848,15 @@ unsigned waa_t_start(unsigned h, unsigned si) {
         assert.equal(at('ap-ready'), -1, `${mode}: no AP in wired mode`);
         assert.equal(at('ap-stopped'), -1, `${mode}: no AP teardown in wired mode`);
         assert.equal(at('bds-ready'), -1, `${mode}: no BDS change in wired mode`);
-      } else if (restartsAapa > 0) pairs.push(['ap-ready', 'copy-ready'], ['copy-ready', 'bind-mounted'],
-        ['bind-mounted', 'restart1-sent'], ['ap-ready', 'audio-diag-start'],
+      } else if (restartsAapa > 0) pairs.push(['ap-ready', 'copy-ready'], ...(earlyAapa ? [['copy-ready', 'early-aapa-ready']] : [['copy-ready', 'bind-mounted'], ['bind-mounted', 'restart1-sent']]),
+        ['ap-ready', 'audio-diag-start'],
         ['audio-diag-start', 'copy-ready']);
       if (at('audio-diag-start') >= 0) {
         assert.equal(marks.split(' audio-diag-start\n').length - 1, 1, 'sampler starts once');
         assert.ok(fs.readFileSync(path.join(resultBase, runDir, 'audio-samples.txt'), 'utf8').length > 0);
       }
-      if (report.includes('restart1=ok')) pairs.push(['restart1-sent', 'restart1-ready']);
-      if (restartsBds > 0 && restored) pairs.push(['restart1-ready', 'bds-ready'],
+      if (/^restart1=ok$/m.test(report)) pairs.push(['restart1-sent', 'restart1-ready']);
+      if (restartsBds > 0 && restored) pairs.push([earlyAapa ? 'early-aapa-ready' : 'restart1-ready', 'bds-ready'],
         ['bds-ready', 'cleanup-start']);
       if (!wired && restartsAapa > 0 && restored) pairs.push(['cleanup-start', 'ap-stopped'],
         ['ap-stopped', 'unmounted'],
@@ -900,7 +940,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     };
 
     const lvdsWord = m => fs.readFileSync(caseFile(m, 'root/proc/3390/mem')).readUInt32LE(0x584cc);
-    // WAA_TEST_PART=a|b|c|d runs one part, so that the parts can run side by side.
+    // WAA_TEST_PART=a to j runs one part, so that the parts can run side by side.
     const part = p => !process.env.WAA_TEST_PART || process.env.WAA_TEST_PART === p;
     let r;
     if (part('a')) {
@@ -948,13 +988,14 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     if (part('b')) {
     // 1.1.3: settings.txt alone (no WAA-USB-WIFI file) stages, runs and saves.
     r = await runCase('usbwifi-settings', { testCase: 'success', usbWifi: { settings: 'wifi_band = 5\r\ntouch = driving\r\n' }, channels: ['11'] });
-    has(r, ['usb_wifi_staged=yes', 'settings=band:5,touch:driving,eth:off,crash:off', 'ap_band=5', 'ap_channel=36', 'fps30=on', 'ap_dscp=off',
+    has(r, ['usb_wifi_staged=yes', 'video_fps=30', 'settings=band:5,touch:driving,eth:off,crash:off', 'ap_band=5', 'ap_channel=36', 'fps30=on', 'ap_dscp=off',
       'aap_timeouts=patched', 'aap_timeouts_restore=ok', 'aa_touch_driving=on', 'aa_touch=on', 'touch_lockout=lifted', 'touch_lockout_restore=ok', 'result=complete', 'recovery=restored'], 'usbwifi-settings');
     assert.equal(lvdsWord('usbwifi-settings'), 1, 'usbwifi-settings: lockout on after the run');
     savedOk('usbwifi-settings');
     ok('USB Wi-Fi: settings.txt alone stages, runs and saves, and the touch lockout is on afterwards');
 
-    r = await runCase('usbwifi-settings-24', { testCase: 'success', usbWifi: { settings: 'wifi_band = 2.4\ntouch = parked\n' } });
+    r = await runCase('usbwifi-settings-24', { testCase: 'success', usbWifi: { settings: 'wifi_band = 2.4\ntouch = parked\nvideo_fps = 60\n' } });
+    has(r, ['video_fps=60'], 'usbwifi-settings-24'); assert.doesNotMatch(r, /^fps30=/m, '60 leaves the car\'s own video settings');
     has(r, ['settings=band:24,touch:parked,eth:off,crash:off', 'ap_band=24', 'ap_channel=11', 'aa_touch=on', 'result=complete'], 'usbwifi-settings-24');
     assert.doesNotMatch(r, /^(touch_lockout|aa_touch_driving)/m);
     assert.equal(lvdsWord('usbwifi-settings-24'), 1);
@@ -962,7 +1003,6 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     ok('USB Wi-Fi: settings.txt 2.4 GHz with parked touch leaves the lockout alone');
 
     }
-    if (part('c')) {
     // 1.3.0: INSTALL from the menu, then boots without the stick. The real
     // boot.sh and session script; two dongle cycles in one boot.
     const resident = act => async ({ dir, root, usb, shEnv, mode }) => {
@@ -978,25 +1018,26 @@ unsigned waa_t_start(unsigned h, unsigned si) {
       const plug = () => {
         // The fake phone connects once; each new dongle session gets it again.
         for (const f of ['shim-state.done', 'handshake.done']) fs.rmSync(path.join(dir, f), { force: true });
-        const drv = path.join(root, 'sys/bus/usb/drivers/rtl8821au'), net = path.join(root, 'sys/class/net/wlan1');
+        const drv = path.join(root, 'sys/bus/usb/drivers/rtl8821au'), net = path.join(root, 'sys/class/net', fs.existsSync(path.join(root, 'sys/module/8821au/own')) ? 'waa0' : 'wlan1');
         for (const d of [drv, path.join(net, 'device'), path.join(net, 'statistics'), sys]) fs.mkdirSync(d, { recursive: true });
         for (const k of ['tx_packets', 'rx_packets', 'tx_dropped', 'tx_errors']) fs.writeFileSync(path.join(net, 'statistics', k), '0\n');
         fs.writeFileSync(path.join(net, 'address'), '02:00:00:00:00:07\n'); fs.writeFileSync(path.join(net, 'ifindex'), `${ifindex++}\n`);
         fs.symlinkSync(drv, path.join(net, 'device/driver'));
         fs.writeFileSync(`${sys}/idVendor`, '0bda\n'); fs.writeFileSync(`${sys}/idProduct`, '0811\n');
       };
-      const unplug = () => { fs.rmSync(sys, { recursive: true }); fs.rmSync(path.join(root, 'sys/class/net/wlan1'), { recursive: true }); };
-      const boot = spawn(qemu, ['-L', rootfs, bb, 'sh', `${D}/payload/boot.sh`], { env: { ...shEnv, STEP5C_MENU: '' }, stdio: 'ignore' });
+      const unplug = () => { fs.rmSync(sys, { recursive: true }); for (const n of ['wlan1', 'waa0']) fs.rmSync(path.join(root, 'sys/class/net', n), { recursive: true, force: true }); };
+      let boot; const start = (file, more = {}) => { boot = spawn(qemu, ['-L', rootfs, bb, 'sh', `${D}/payload/${file}`], { env: { ...shEnv, STEP5C_MENU: '', ...more }, stdio: 'ignore' }); }, kill = () => boot.kill('SIGKILL'); start('boot.sh');
       const marks = () => read(path.join(root, 'tmp/waa-usb/WAA-STEP5C-RUN1/marks.txt')), ends = () => (read(`${D}/boot.log`).match(/ended: .*/g) || []);
-      try { await act({ D, root, plug, unplug, until, marks, ends, sh, read }); } finally { boot.kill('SIGKILL'); }
+      try { await act({ D, root, plug, unplug, until, marks, ends, sh, read, start, kill }); } finally { boot.kill('SIGKILL'); }
       fs.renameSync(path.join(dir, 'stick-away'), usb);
       for (const [menu, done] of [['logs', () => fs.existsSync(path.join(usb, 'WAA-LOGS-1/boot.log'))], ['uninstall', () => !fs.existsSync(D)]]) {
         assert.equal(sh(path.join(usb, 'install-patches.sh'), { STEP5C_MENU: menu }).status, 0); assert.ok(done(), `${mode}: ${menu} from the menu`);
       }
-      assert.equal(read(path.join(root, 'jci/scripts/stage_gap2.sh')), '#!/bin/sh\n\n', `${mode}: original startup file`);
+      for (const f of ['stage_gap2.sh', 'stage_2.sh']) assert.equal(read(path.join(root, 'jci/scripts', f)), '#!/bin/sh\n\n', `${mode}: original ${f}`);
       return path.join(usb, 'WAA-LOGS-1/runs');
     };
     const rEnv = { WAA_FREE_KB: '500000', STEP5C_MENU: 'install', WAA_MENU_SECS: '0', WAA_TICK: '1', WAA_GOOD_SECS: '0', WAA_GONE_SECS: '2', WAA_RETURN_SECS: '2' };
+    if (part('c')) {
     r = await runCase('usbwifi-resident', { testCase: 'success', runDir: '1', restartsAapa: 4, restartsBds: 4, env: rEnv,
       usbWifi: { settings: 'touch = driving\nlogs = on\n', resident: resident(async c => {
         for (const n of [1, 2]) {
@@ -1010,18 +1051,22 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     has(r, ['usb_wifi_staged=yes', 'settings=band:5,touch:driving,eth:off,crash:off', 'done_ack=dongle-out', 'result=complete', 'recovery=restored'], 'usbwifi-resident');
     assert.equal(lvdsWord('usbwifi-resident'), 1, 'touch lockout back on');
     assert.ok(!caseCmds('usbwifi-resident').some(x => x.kind === 'dialog-open' && /Unplug the USB stick|Results|Ready for|Restoring/.test(x.text)), 'no pop-ups while driving');
-    ok('Permanent install: menu install, two stick-free sessions in one boot, logs, uninstall restores the startup file');
+    ok('Permanent install: menu install, two stick-free sessions in one boot, logs, uninstall restores the startup files');
     // The car is switched off: the dongle loses power first. No service may be
     // restarted at all (1.3.1): the same session gets its network back.
     r = await runCase('usbwifi-ignition', { testCase: 'success', runDir: '1', restartsAapa: 2, restartsBds: 2, env: rEnv,
       usbWifi: { settings: 'touch = off\nlogs = on\n', resident: resident(async c => {
         const ign = v => fs.writeFileSync(path.join(c.root, 'sys/class/gpio/CAN_Ignition_Status/value'), `${v}\n`);
         const restarts = () => caseCmds('usbwifi-ignition').filter(x => /^restart-/.test(x.kind)).length;
-        fs.writeFileSync(path.join(c.root, 'tmp/smevents.txt'), 'Not available,ServiceManager,SM_SERVER_CMD_RUNNING,57.252\n9237,jciBCA,SM_SVC_CMD_STARTED,99999999.5\n');
+        fs.writeFileSync(path.join(c.root, 'tmp/smevents.txt'), 'Not available,ServiceManager,SM_SERVER_CMD_RUNNING,57.252\n1467,bds,SM_SVC_CMD_STARTED,31.298\n7977,bds,SM_SVC_CMD_STARTED,99999999.4\n9237,jciBCA,SM_SVC_CMD_STARTED,99999999.5\n');
         const gpio = path.join(c.root, 'sys/class/gpio/Reverse'); fs.mkdirSync(gpio, { recursive: true }); fs.writeFileSync(path.join(gpio, 'value'), '1\n');
         c.plug(); await c.until(() => c.marks().includes(' viewing-start\n'), 'session 1');
-        const before = restarts(); assert.equal(before, 2);
+        const before = restarts(); assert.equal(before, 3);
         assert.match(c.marks(), / bds-ready\n[\s\S]* bca-back\n[\s\S]* info-response-sent\n/, 'the phone is answered after jciBCA is back');
+        assert.match(c.marks(), / bds-restart-sent\n[\s\S]* bds-back\n[\s\S]* restart1-sent\n[\s\S]* restart1-ready\n[\s\S]* bds-ready\n/, '1.5.0: BDS first, jciAAPA once it is back');
+        assert.deepEqual(caseCmds('usbwifi-ignition').map(x => x.kind).filter(k => /^restart-/.test(k)), ['restart-bds', 'restart-bca', 'restart-aapa']);
+        assert.match(c.marks(), / bds-back\n[\s\S]* bca-kick-done\n[\s\S]* restart1-sent\n/, '1.5.2: jciAAPA only after jciBCA'); assert.ok(!fs.existsSync(`${c.D}/no-bca-kick`));
+        assert.match(c.read(`${c.D}/boot.log`), /storage: unknown/);
         ign(0); c.unplug(); await c.until(() => c.marks().includes(' ignition-off\n'), 'ignition off noticed'); await pause(8000);
         assert.equal(restarts(), before, 'no restarts while the car is switching off'); assert.equal(c.ends().length, 0);
         const kinds = k => caseCmds('usbwifi-ignition').filter(x => x.kind === k), resumed = n => () => c.marks().split(' ap-resumed\n').length === n + 1;
@@ -1036,24 +1081,144 @@ unsigned waa_t_start(unsigned h, unsigned si) {
         c.unplug(); c.plug(); await c.until(resumed(2), 'network again after a blip');
         assert.equal(restarts(), before, 'no service restarted'); assert.equal(c.ends().length, 0, 'the same session');
         assert.equal(kinds('dongle-ap').length, 3); assert.deepEqual([...new Set(kinds('dongle-ap').map(x => x.channel))], ['36']);
+        // 1.6.1: the library asks for an unlock, and after three tries for a new
+        // connection: the network starts again, twice at most, and no service does.
+        const aawl = path.join(c.root, 'tmp/waa-aawl'), unlocks = kinds('video-unlock').length; await pause(12000);
+        const quiet = kinds('video-unlock').length; fs.writeFileSync(path.join(aawl, 'unlock-now'), ''); await c.until(() => kinds('video-unlock').length > quiet, 'unlock on request'); assert.ok(quiet >= unlocks);
+        for (const i of [1, 2, 3]) {
+          fs.writeFileSync(path.join(aawl, 'picture-failed'), ''); await c.until(() => !fs.existsSync(path.join(aawl, 'picture-failed')), 'request taken');
+          if (i < 3) await c.until(() => kinds('dongle-ap').length === 3 + i, 'network started again'); else await pause(4000);
+        }
+        assert.equal(kinds('dongle-ap').length, 5, 'twice at most'); assert.equal(c.marks().split(' picture-reconnect\n').length, 3);
+        assert.equal(restarts(), before, 'a missing picture restarts no service');
         // The phone drops out: the car's video player is unlocked for its return.
         const word = path.join(c.root, 'tmp/waa-aawl/state'), was = fs.existsSync(word) ? fs.readFileSync(word) : null, n = kinds('video-unlock').length;
         fs.writeFileSync(word, '768\n'); await c.until(() => kinds('video-unlock').length > n, 'player unlocked');
         if (was) fs.writeFileSync(word, was); else fs.rmSync(word);
         c.unplug(); await c.until(() => c.ends().length === 1, 'end'); assert.match(c.ends()[0], /dongle-out restored/);
       }) } });
-    has(r, ['fast_start=yes', 'start_signal=sm-running', 'ignition_start=1', 'aa_screen_leave=sent', 'dongle_returns=2', 'ignition_end=on', 'recovery=restored'], 'usbwifi-ignition');
+    has(r, ['bca_kick=ok', 'fast_start=yes', 'restart_order=bds-first', 'start_signal=sm-running', 'ignition_start=1', 'aa_screen_leave=sent', 'dongle_returns=2', 'ignition_end=on', 'recovery=restored'], 'usbwifi-ignition');
     ok('Permanent install: car switched off and on again leaves the empty screen, restarts no service and brings the network back');
     // No phone for longer than the stick's limit: it keeps waiting, quietly.
     r = await runCase('usbwifi-resident-wait', { testCase: 'no-handshake', runDir: '1', expected: 'no-handshake', env: rEnv,
       usbWifi: { settings: 'touch = off\nlogs = on\n', resident: resident(async c => {
+        // 1.5.0: after a start that went wrong the old order is used.
+        fs.writeFileSync(`${c.D}/slow-start`, '');
         c.plug(); await c.until(() => c.marks().includes(' bds-ready\n'), 'ready'); await pause(12000);
+        assert.match(c.marks(), / restart1-ready\n[\s\S]* bds-restart-sent\n[\s\S]* bds-ready\n/); assert.ok(!c.marks().includes(' bds-back\n'), 'slow start: jciAAPA first');
+        assert.match(c.read(`${c.D}/boot.log`), /start 1, slow 1/);
         assert.ok(!c.marks().includes('cleanup-start'), 'still waiting after the stick limit');
         c.unplug(); await c.until(() => c.ends().length === 1, 'end');
       }) } });
     has(r, ['done_ack=dongle-out', 'recovery=restored'], 'usbwifi-resident-wait');
     ok('Permanent install: waits for the phone without a time limit');
 
+    }
+    // 1.6.0: a normal first drive saves the kit; then the car is off and on, and
+    // early.sh is there before Mazda starts BDS and jciAAPA.
+    const early = (how, act) => resident(async c => {
+      const { root, D } = c, F = path.join(root, 'tmp/smevents.txt'), st = () => JSON.parse(fs.readFileSync(path.join(root, '../state.json'), 'utf8')), up = v => fs.writeFileSync(path.join(root, 'proc/uptime'), `${v}.10 9.0\n`);
+      const set = o => fs.writeFileSync(path.join(root, '../state.json'), JSON.stringify({ ...st(), ...o }));
+      c.plug(); await c.until(() => fs.existsSync(`${D}/try`), 'armed'); assert.ok(fs.existsSync(`${D}/kit/KIT.SHA256`));
+      assert.deepEqual(fs.readdirSync(`${D}/kit`).filter(f => !/^touch/.test(f)).sort(), ['BdsConfiguration.xml', 'KIT.SHA256', ...(how === 'mixed' ? [] : ['attributes.xml', 'attributes_ucp.xml']), 'bds.stock.xml', 'libaap_interface.real.so', 'libaap_interface.so']);
+      c.unplug(); await c.until(() => c.ends().length === 1, 'end of the first drive'); c.kill();
+      // Power off: RAM is empty, nothing runs.
+      for (const m of ['8821au', 'compat', 'cfg80211']) fs.rmSync(path.join(root, 'sys/module', m), { recursive: true, force: true });
+      for (const f of fs.readdirSync(path.join(root, 'tmp'))) if (/^waa-|^BdsConf/.test(f)) fs.rmSync(path.join(root, 'tmp', f), { recursive: true });
+      const old = st(); fs.rmSync(path.join(root, 'proc', String(old.aapaPid)), { recursive: true }); set({ bdsOff: true });
+      fs.rmSync(path.join(root, 'var/run/start_wifi_ready'), { force: true }); fs.writeFileSync(F, '1,stage_2,SM_SVC_CMD_STARTED,11.600\n'); up(14);
+      const bus = path.join(root, 'tmp/dbus_service_socket'); fs.rmSync(bus, { force: true }); const server = createServer().listen(bus);
+      const startBds = () => { const s = st(); fs.copyFileSync(path.join(root, 'jci/bds/BdsConfiguration.xml'), path.join(root, 'tmp/BdsConfiguration.xml')); set({ bdsOff: false, bdsPid: String(Number(s.bdsPid) + 1) }); fs.appendFileSync(F, '2,bds,SM_SVC_CMD_STARTED,31.298\n3,jciBCA,SM_SVC_CMD_STARTED,34.100\n'); };
+      const startAapa = () => {
+        const pid = st().aapaPid + 10, d = path.join(root, 'proc', String(pid)), lib = path.join(root, 'usr/lib/libaap_interface.so'), real = path.join(root, 'tmp/waa-aawl/libaap_interface.real.so'); fs.mkdirSync(d);
+        const ours = fs.existsSync(real) && fs.statSync(lib).ino === fs.statSync(path.join(root, 'tmp/waa-aawl/libaap_interface.so')).ino;
+        fs.writeFileSync(path.join(d, 'status'), 'Name:\tL_jciAAPA\nUid:\t0\t0\t0\t0\n'); fs.writeFileSync(path.join(d, 'comm'), 'L_jciAAPA\n');
+        fs.writeFileSync(path.join(d, 'maps'), [[fs.statSync(lib).ino, '/usr/lib/libaap_interface.so'], ...(ours ? [[fs.statSync(real).ino, '/tmp/waa-aawl/libaap_interface.real.so']] : [])].map(([i, f]) => `b6c00000-b6c34000 r-xp 00000000 1f:03 ${i}       ${f}\n`).join(''));
+        set({ aapaPid: pid }); fs.appendFileSync(F, '4,jciAAPA,SM_SVC_CMD_STARTED,40.400\n');
+        if (ours) fs.appendFileSync(path.join(root, 'tmp/waa-aawl/status'), 'shim=1.6.6\nload=ok\nattr=fps30\nwireless=waiting\ncreate_session=0\n');
+      };
+      const wifi = () => { fs.appendFileSync(F, '303,start_wifi,SM_SVC_CMD_STARTED,42.112\n'); up(43); }, running = () => { fs.appendFileSync(F, 'Not available,ServiceManager,SM_SERVER_CMD_RUNNING,57.252\n'); up(58); };
+      const E = () => c.read(path.join(root, 'tmp/waa-early/state')), n0 = st();
+      const go = () => { c.plug(); c.start('early.sh', { WAA_EARLY_MON_US: '300000' }); };
+      try { await act({ ...c, st, up, startBds, startAapa, wifi, running, go, E, n0 }); up(120); if (!/RUNNING/.test(c.read(F))) running(); up(120); c.unplug(); await c.until(() => c.ends().length === 2, 'end'); } finally { server.close(); }
+      for (const [, name, pid] of c.read(path.join(root, 'tmp/waa-early/state')).matchAll(/^(mon|red)=([0-9]+)$/gm)) assert.ok(!fs.existsSync(`/proc/${pid}`), `${how}: ${name} of the early start still runs`);
+      assert.equal(c.ends()[1], 'ended: complete dongle-out restored'); assert.ok(fs.existsSync(`${D}/try`), `${how}: armed again`); assert.ok(!fs.existsSync(`${D}/early-used`));
+    });
+    if (part('e')) {
+    r = await runCase('usbwifi-early', { testCase: 'success', runDir: '1', restartsAapa: 3, restartsBds: 3, env: rEnv,
+      usbWifi: { settings: 'touch = driving\nlogs = on\n', resident: early('in place', async c => {
+        c.go(); await c.until(() => /aapa=in-place/.test(c.E()), 'both files in place'); assert.match(c.E(), /bds=in-place/);
+        c.startBds(); await pause(500); c.startAapa(); await pause(2500); assert.ok(!c.marks().includes(' ap-ready\n'), 'no network before Mazda has its own Wi-Fi up');
+        c.wifi(); await c.until(() => c.marks().includes(' viewing-start\n'), 'connected before Mazda has finished starting');
+        assert.deepEqual([c.st().restartsAapa, c.st().restartsBds], [c.n0.restartsAapa, c.n0.restartsBds], 'nothing restarted');
+        c.running(); await c.until(() => /running/.test(c.read(`${c.D}/boot.log`).split('early 1').pop()), 'counted as a good start'); await c.until(() => fs.existsSync(`${c.D}/try`), 'armed again');
+      }) } });
+    has(r, ['early_aapa=1', 'early_bds=1', 'fps30_early=on', 'video_fps=30', 'restart_order=none', 'restart1=not-needed', 'result=complete', 'recovery=restored'], 'usbwifi-early');
+    ok('Early start: connected without restarting any service, before Mazda has finished starting; the end restores the car');
+    }
+    // 1.6.5: Mazda's firewall is up (start_network), its own Wi-Fi is not:
+    // there is no wlan0 yet. The dongle gets its own name and does not wait.
+    const W0 = c => path.join(c.root, 'sys/class/net/wlan0'), away = c => fs.renameSync(W0(c), `${W0(c)}.away`.replace('class/net', '')), back = c => fs.renameSync(`${W0(c)}.away`.replace('class/net', ''), W0(c));
+    const network = c => fs.appendFileSync(path.join(c.root, 'tmp/smevents.txt'), '300,start_network,SM_SVC_CMD_STARTED,32.501\n');
+    const loads = n => caseCmds(n).filter(x => x.kind === 'module-load' && /^(compat|cfg80211|8821au)$/.test(x.module));
+    if (part('i')) {
+    r = await runCase('usbwifi-early-net', { testCase: 'success', runDir: '1', restartsAapa: 3, restartsBds: 3, env: rEnv,
+      usbWifi: { settings: 'touch = driving\nlogs = on\n', resident: early('in place', async c => {
+        away(c); c.go(); await c.until(() => /aapa=in-place/.test(c.E()), 'both files in place'); c.up(31);
+        c.startBds(); await pause(2500); assert.ok(!fs.existsSync(path.join(c.root, 'sys/module/8821au')), 'no driver before the firewall is up');
+        network(c); c.up(33); await c.until(() => fs.existsSync(path.join(c.root, 'sys/class/net/waa0')), 'the dongle has its own name');
+        assert.ok(fs.existsSync(`${c.D}/attempt`), 'boot.sh knows of the driver load'); assert.ok(!c.marks().includes(' boot-ready\n'));
+        c.up(38); c.startAapa(); await c.until(() => c.marks().includes(' viewing-start\n'), 'connected before Mazda has its own Wi-Fi up');
+        assert.ok(!fs.existsSync(W0(c)), 'wlan0 is still free for Mazda'); back(c); c.wifi();
+        assert.deepEqual([c.st().restartsAapa, c.st().restartsBds], [c.n0.restartsAapa, c.n0.restartsBds], 'nothing restarted');
+        c.unplug(); await pause(2500); c.plug(); await c.until(() => c.marks().includes(' ap-resumed\n'), 'off/on: the network comes back under the same name');
+        c.running(); await c.until(() => /running/.test(c.read(`${c.D}/boot.log`).split('early 1').pop()), 'counted as a good start');
+      }) } });
+    has(r, ['early_aapa=1', 'early_bds=1', 'usbwifi_module=early', 'usbwifi_if=waa0', 'early_bds_since=[0-9]+', 'restart1=not-needed', 'result=complete', 'recovery=restored'], 'usbwifi-early-net');
+    assert.deepEqual(loads('usbwifi-early-net').slice(-3).map(x => x.module), ['compat', 'cfg80211', '8821au'], 'the modules in the order they need each other');
+    ok('Early start with the dongle before Mazda\'s own Wi-Fi: its own name, wlan0 stays free, nothing restarted, off/on works');
+    }
+    if (part('j')) {
+    r = await runCase('usbwifi-early-nocfg', { testCase: 'success', runDir: '1', restartsAapa: 3, restartsBds: 3, env: { ...rEnv, STEP5C_CFG_FAIL: '1' },
+      usbWifi: { settings: 'touch = off\nlogs = on\n', resident: early('in place', async c => {
+        away(c); c.go(); await c.until(() => /aapa=in-place/.test(c.E()), 'both files in place'); c.startBds(); network(c); c.up(33); await pause(500); c.up(38); c.startAapa();
+        await pause(3500); assert.ok(!c.marks().includes(' boot-ready\n') && !fs.existsSync(path.join(c.root, 'sys/module/8821au')), 'without the modules it waits for Mazda\'s Wi-Fi');
+        back(c); c.wifi(); await c.until(() => c.marks().includes(' viewing-start\n'), 'connected the old way');
+      }) } });
+    has(r, ['usbwifi_module=loaded', 'usbwifi_if=wlan1', 'result=complete', 'recovery=restored'], 'usbwifi-early-nocfg');
+    ok('Early start where the modules do not load early: it waits for Mazda\'s own Wi-Fi as before');
+    }
+    if (part('f')) {
+    r = await runCase('usbwifi-early-late', { testCase: 'success', runDir: '1', restartsAapa: 4, restartsBds: 4, env: rEnv,
+      usbWifi: { settings: 'touch = off\nlogs = on\n', resident: early('too late', async c => {
+        c.startBds(); c.startAapa(); c.go(); await c.until(() => /aapa=restart/.test(c.E()), 'too late'); assert.match(c.E(), /bds=restart/);
+        c.wifi(); await pause(3000); assert.deepEqual([c.st().restartsAapa, c.st().restartsBds], [c.n0.restartsAapa, c.n0.restartsBds], 'no restart while Mazda is starting');
+        c.running(); await c.until(() => c.marks().includes(' viewing-start\n'), 'connected');
+      }) } });
+    has(r, ['early_aapa=0', 'early_bds=0', 'restart_order=bds-first', 'result=complete', 'recovery=restored'], 'usbwifi-early-late');
+    ok('Early start that comes too late: both services are restarted once, after Mazda has finished starting');
+    }
+    if (part('g')) {
+    r = await runCase('usbwifi-early-mixed', { testCase: 'success', runDir: '1', restartsAapa: 3, restartsBds: 4, env: rEnv,
+      usbWifi: { settings: 'touch = off\nlogs = on\nvideo_fps = 60\n', resident: early('mixed', async c => {
+        c.startBds(); c.go(); await c.until(() => /aapa=in-place/.test(c.E()), 'one in place'); assert.match(c.E(), /bds=restart/); c.startAapa(); c.wifi(); await pause(1500);
+        c.running(); await c.until(() => c.marks().includes(' viewing-start\n'), 'connected');
+        assert.equal(c.st().restartsAapa, c.n0.restartsAapa);
+      }) } });
+    has(r, ['early_aapa=1', 'early_bds=0', 'restart_order=bds-first', 'result=complete', 'recovery=restored'], 'usbwifi-early-mixed'); has(r, ['fps30_early=off', 'video_fps=60'], 'usbwifi-early-mixed');
+    ok('Early start with only one file in time: only the other service is restarted');
+    }
+    if (part('h')) {
+    r = await runCase('usbwifi-early-nudge', { testCase: 'early-nudge', runDir: '1', restartsAapa: 3, restartsBds: 4, env: rEnv,
+      usbWifi: { settings: 'touch = off\nlogs = on\n', resident: early('nudge', async c => {
+        c.go(); await c.until(() => /aapa=in-place/.test(c.E()), 'in place'); c.startBds(); c.startAapa(); c.wifi();
+        await c.until(() => c.marks().includes(' bca-back\n'), 'ready for the phone'); c.running(); await pause(5000);
+        assert.equal(c.st().restartsBds, c.n0.restartsBds, 'the phone gets time to call again'); c.up(100);
+        await c.until(() => c.marks().includes(' viewing-start\n'), 'connected after one restart'); assert.equal(c.st().restartsBds, c.n0.restartsBds + 1); assert.match(c.marks(), / early-nudge\n/);
+        await c.until(() => c.read(`${c.D}/early-bads`).trim() === '1', 'counted');
+      }) } });
+    has(r, ['early_aapa=1', 'early_bds=1', 'result=complete', 'recovery=restored'], 'usbwifi-early-nudge');
+    ok('Early start, phone takes no answer: BDS is restarted exactly once and it connects; the start is counted');
     }
     if (part('d')) {
     // The driver unplugs the dongle to stop: the hold ends, and the whole
@@ -1141,7 +1306,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     testCase: 'success', firmware: '74.00.324A', apOfdm: true, channels: ['11'],
     aapPing: true, dscpOff: true, ethFlag: true, eth: 'cdc_ncm', ssh: 'good',
   });
-  for (const line of ['shim_version=1.4.3', 'ap_dscp=off', 'bt_coex=kept', 'ap_rates=ofdm',
+  for (const line of ['shim_version=1.6.6', 'ap_dscp=off', 'bt_coex=kept', 'ap_rates=ofdm',
     'ap_channel_force=11', 'ap_fw_bcn=off', 'aap_timeouts_restore=ok',
     'session_connected=yes', 'recovery=restored'])
     assert.ok(comparison.split('\n').includes(line), line);
@@ -1189,7 +1354,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
 
   let report = await runCase('success');
   for (const line of ['mode=wireless', 'aa_files=stock', 'maps_check=ok', 'aapa_root=yes', 'ap_bss=enabled',
-    'restart1=ok', 'shim_loaded=yes', 'real_loaded=yes', 'shim_stable=yes', 'shim_version=1.4.3',
+    'restart1=ok', 'shim_loaded=yes', 'real_loaded=yes', 'shim_stable=yes', 'shim_version=1.6.6',
     'shim_load=ok', 'create_session_calls=1', 'create_session_last=0', 'wireless=enabled',
     'update_info=0', 'tcp_conn=yes', 'start_session=0', 'session_connected=yes',
     'hmi_mode=none', 'hmi_dbus=none', 'video_proj=on',
@@ -1826,7 +1991,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     'sfs_trail=0:7:0,1:0:0', 'sreq_trail=0:4', 'proj_trail=3,4,1', 'astate_trail=3:0',
     'err_trail=264:E_AAP_REQ_SEND_VEHICLE_DATA,264:E_AAP_REQ_SEND_VEHICLE_DATA,+5,271:AAP_ERR_MD_STOPPED',
     'stream_req=yes', 'projection=yes', 'audio_state=yes', 'cert_time_calls=0', 'cert_time_first=none',
-    'shim_version=1.4.3', 'shim_load=ok', 'create_session_calls=1', 'create_session_last=0',
+    'shim_version=1.6.6', 'shim_load=ok', 'create_session_calls=1', 'create_session_last=0',
     'wireless=observe', 'aap_service_unchanged=yes', 'shim_stable=yes', 'recovery=restored'])
     assert.match(report, new RegExp(`^${line.replace(/[+]/g, '\\+')}$`, 'm'), line);
   for (const key of ['ap_bss', 'update_info', 'tcp_conn', 'pre_trail', 'wifi_signal_a', 'dhcp_leases', 'video_proj'])

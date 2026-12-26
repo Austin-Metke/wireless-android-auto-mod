@@ -26,3 +26,7 @@ logs = off
 # Let voice replies finish: on or off. on keeps the audio channel open for about
 # a second after a reply or a direction, so its last word is not cut off.
 voice_tail = off
+
+# Pictures per second in Android Auto: 30 or 60. 60 is smoother in maps and
+# lists, but sends more over the Wi-Fi. Go back to 30 if the picture stutters.
+video_fps = 30

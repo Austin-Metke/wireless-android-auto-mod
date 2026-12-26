@@ -29,7 +29,7 @@ ign_read() { cat $D/ign; }; aa_screen_leave() { echo leave@$T; }; ap_stop_procs(
 ap_resume() { [ ! -e $D/noap ] || return 1; if_index; IF_INDEX=$IF_NOW; echo ap@$T; }
 kv() { echo "$1=$2"; }
 mark() { echo "mark=$1"; }
-close_popup() { :; }; touch_lockout_lift() { echo lift@$T; }; touch_lockout_restore() { echo restore@$T; }; crash_log_start() { :; }; crash_log_stop() { :; }; hold_begin() { :; }; hold_end() { :; }; cap999() { printf %s "$1"; }
+close_popup() { :; }; touch_lockout_lift() { echo lift@$T; }; touch_lockout_restore() { echo restore@$T; }; crash_log_start() { :; }; bca_kick_check() { :; }; kit_save() { :; }; picture_check() { :; }; crash_log_stop() { :; }; hold_begin() { :; }; hold_end() { :; }; cap999() { printf %s "$1"; }
 sleep() { T=$((T + 1)); case $T in
 ${cases}
 *) : ;; esac; }

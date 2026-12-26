@@ -1,27 +1,32 @@
 #!/bin/sh
 # Installs, removes or shows the permanent mod.
 #   resident.sh install DIR | uninstall | status | logs DIR
-# The only file changed outside /data_persist is the boot script
-# stage_gap2.sh, which is empty from the factory. Uninstall needs no backup:
-# the stock file is the fixed 11 bytes below. Messages fit one dialog line.
+# The only files changed outside /data_persist are the boot scripts
+# stage_gap2.sh and, since 1.6.0, stage_2.sh (the early start). Both are empty
+# from the factory. Uninstall needs no backup: the stock file is the same fixed
+# 11 bytes for both. Messages fit one dialog line.
 R=${WAA_ROOT:-}
 HERE=$(cd "$(dirname "$0")" && pwd)
 D=$R/tmp/mnt/data_persist/waa
 CRASH=$R/tmp/mnt/data_persist/waa-crash
-T=$R/jci/scripts/stage_gap2.sh
+GAP2=$R/jci/scripts/stage_gap2.sh
+STAGE2=$R/jci/scripts/stage_2.sh
+T=$GAP2
 WD="$R/sys/class/gpio/Watchdog Disable/value"
 STOCK=2ec71fc955d0107a6e90d1ab4e6f00c9438b56d3e621ef018d57c8ef07bfae7f
 MARK='# Wireless Android Auto Mod: starts in the background and never blocks boot.'
 sha() { openssl dgst -sha256 "$1" 2>/dev/null | sed 's/.* //'; }
 free_kb() { local v=${WAA_FREE_KB:-}; [ -n "$v" ] || v=$(df -kP "$1" 2>/dev/null | awk 'NR > 1 { v = $4 } END { print v }'); case "$v" in ''|*[!0-9]*) v=0 ;; esac; echo "$v"; }
 die() { echo "$1"; exit 1; }
-# "ours" is a hook of this mod, this version's or an older one's.
+# "ours" is a hook of this mod, this version's or an older one's. Works on $T.
 hook_state() {
     [ -f "$T" ] && [ ! -L "$T" ] || { echo missing; return; }
     if [ "$(sha "$T")" = "$STOCK" ]; then echo stock
     elif [ "$(sed -n 2p "$T")" = "$MARK" ]; then echo ours
     else echo unknown; fi
 }
+known() { case "$(hook_state)" in stock|ours) return 0 ;; esac; return 1; }
+both_known() { T=$GAP2; known && T=$STAGE2 && known; }
 RW=0
 root_ro() {
     [ "$RW" = 1 ] || return 0
@@ -70,8 +75,7 @@ install)
     N=$D.new
     [ -f "$P/PAYLOAD.SHA256" ] || die "The files on the stick are incomplete."
     case "$(version)" in *_74.00.324A) ;; *) die "The permanent install needs firmware 74.00.324A." ;; esac
-    s=$(hook_state)
-    [ "$s" = stock ] || [ "$s" = ours ] || die "Another change was found in the car's boot script."
+    both_known || die "Another change was found in the car's boot script."
     [ -d "$R/tmp/mnt/data_persist" ] || die "The car's data partition was not found."
     [ -s "$P/WAA-STEP3.cred" ] && [ -f "$P/settings.txt" ] || die "settings.txt or the Wi-Fi name file is missing."
     # "ethernet_ssh = on": the key for rescue.sh. Never installed half: without a
@@ -111,22 +115,27 @@ install)
         die "Could not place the files on the car. Try INSTALL again."
     }
     rm -rf "$D.old"
+    # The early hook last: without the other one there is nothing to be early for.
+    T=$GAP2
     [ "$(sha "$T")" = "$(sha "$HERE/stage_gap2.hooked.sh")" ] || write_hook "$HERE/stage_gap2.hooked.sh"
+    T=$STAGE2
+    [ "$(sha "$T")" = "$(sha "$HERE/stage_2.hooked.sh")" ] || write_hook "$HERE/stage_2.hooked.sh"
     echo installed ;;
 uninstall)
-    s=$(hook_state)
-    [ "$s" = stock ] || [ "$s" = ours ] || die "Another change was found in the car's boot script."
-    if [ "$s" = ours ]; then
+    both_known || die "Another change was found in the car's boot script."
+    for T in "$STAGE2" "$GAP2"; do
+        [ "$(hook_state)" = ours ] || continue
         ( umask 077; printf '#!/bin/sh\n\n' > "$R/tmp/waa-stock.sh" )
         [ "$(sha "$R/tmp/waa-stock.sh")" = "$STOCK" ] || die "The original boot script could not be rebuilt."
         write_hook "$R/tmp/waa-stock.sh"
         rm -f "$R/tmp/waa-stock.sh"
-    fi
+    done
     # Hook first, files last: a power cut in between is harmless.
     set_aside
     rm -rf "$D" "$D.old" "$D.new" "$CRASH"
     sync
-    [ "$(hook_state)" = stock ] && [ ! -e "$D" ] || die "Uninstall is not complete. Try again."
+    T=$GAP2
+    [ "$(hook_state)" = stock ] && T=$STAGE2 && [ "$(hook_state)" = stock ] && [ ! -e "$D" ] || die "Uninstall is not complete. Try again."
     echo uninstalled ;;
 logs)
     [ -d "$D" ] || die "Nothing is installed, so there are no logs."
@@ -139,6 +148,11 @@ logs)
     sync
     echo "WAA-LOGS-$n" ;;
 status)
-    echo "hook=$(hook_state) payload=$([ -d "$D/payload" ] && echo yes || echo no) disabled=$([ -e "$D/disabled" ] && echo yes || echo no)" ;;
+    a=$(hook_state)
+    T=$STAGE2
+    b=$(hook_state)
+    # One word for the menu: anything unexpected in either file counts.
+    case "$a:$b" in stock:stock) s=stock ;; ours:ours) s=ours ;; ours:stock|stock:ours) s=ours ;; *) s=unknown ;; esac
+    echo "hook=$s payload=$([ -d "$D/payload" ] && echo yes || echo no) disabled=$([ -e "$D/disabled" ] && echo yes || echo no)" ;;
 *) die "usage: resident.sh install DIR | uninstall | status | logs DIR" ;;
 esac

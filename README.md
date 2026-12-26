@@ -7,7 +7,7 @@ itself every time you start the car. You can uninstall it at any time.
 - Installs once. No USB stick needed afterwards.
 - Wireless video and sound over 5 GHz Wi-Fi, with 2.4 GHz as the fallback
 - Touchscreen control in Android Auto, parked or driving
-- Uninstalling puts the original system file back
+- Uninstalling puts the two original system files back
 
 **Compatibility:** firmware 74.00.324A. It has only been run on a 2016 Mazda CX-5.
 
@@ -25,14 +25,16 @@ Independent project. Not affiliated with Mazda, Google or TouchTune.
 | Dongle | USB Wi-Fi with a Realtek RTL8811AU or RTL8821AU chip. No other chip works. |
 | USB stick | FAT32, MBR. Only for installing, changing settings and uninstalling. |
 
-The dongle stays in the car's USB port
+The dongle stays in the car's USB port. It uses US Wi-Fi channels, so the mod is for
+use in the United States.
 
 ## Install
 
 1. Download the mod's ZIP from the
    [Releases page](https://github.com/Austin-Metke/wireless-android-auto-mod/releases)
-   and extract it straight onto the stick, not into a folder. Use a computer: some
-   phone apps cut off the long name of the `.up` file, and the mod then does not start.
+   and extract it straight onto the stick, not into a folder. **Use a computer, not a
+   phone:** some phone apps cut off the long name of the `.up` file, and the mod then
+   does not start. The full name ends in `sh $I).up`. Never type it into a terminal.
 2. If you like, change `settings.txt`:
 
 | Setting | Values | Default |
@@ -42,6 +44,7 @@ The dongle stays in the car's USB port
 | `ethernet_ssh` | `off`, `on` (troubleshooting, see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#rescue-over-ssh)) | `off` |
 | `logs` | `off`, `on` (last three sessions, at most 6 MB) | `off` |
 | `voice_tail` | `off`, `on` (let voice replies finish; experimental) | `off` |
+| `video_fps` | `30`, `60` (smoother, more Wi-Fi traffic; experimental) | `30` |
 | `crash_log` | `off`, `on` (see [Problems](#problems)) | `off` |
 
 3. Park, start the car and wait two minutes. Keep the car on until the install is done.
@@ -53,9 +56,10 @@ The dongle stays in the car's USB port
 ## Use
 
 Start the car with the dongle plugged in and the phone's Bluetooth and Wi-Fi on.
-Android Auto appears about two to two and a half minutes later. Bluetooth may drop
-for a moment while the mod starts, so leave the phone alone until the picture is there.
-After a short stop it comes back much sooner. See
+On the first drive after INSTALL, Android Auto appears about two to two and a half
+minutes later. After that it takes a little over a minute (1:08 when I last timed it), and
+about 20 seconds after a short stop. Bluetooth may drop for a moment while the mod starts,
+so leave the phone alone until the picture is there. See
 [Why it takes this long](#why-it-takes-this-long).
 
 - **To skip it for a drive:** unplug the dongle before you start the car.
@@ -66,19 +70,19 @@ After a short stop it comes back much sooner. See
 
 ### Why it takes this long
 
-Several slow steps happen one after the other:
+Most of it is the car's own computer starting up. Roughly:
 
-1. **Mazda Connect starts up: a little under a minute.** The mod waits until the system
-   says it is ready. In testing, restarting a service earlier than that could hang.
-2. **The mod gets ready: up to half a minute.** It checks the firmware and its files,
-   loads the dongle's driver and starts the Wi-Fi network.
-3. **Android Auto and Bluetooth restart: about a minute.** Mazda starts both without
-   support for a wireless connection, so the mod restarts them with it. Bluetooth alone
-   needs more than 20 seconds to come back.
-4. **The phone connects: about 15 seconds.** It gets the Wi-Fi details over Bluetooth,
+1. **Mazda Connect starts: about 40 seconds.** Before that, the USB port, the firewall and
+   Bluetooth are not ready.
+2. **The dongle's Wi-Fi network starts: about 10 seconds.** Meanwhile the mod hands Mazda's
+   Android Auto and Bluetooth services what they need for a wireless connection.
+3. **The phone connects: about 15 seconds.** It gets the Wi-Fi details over Bluetooth,
    joins the car's network and starts Android Auto.
 
-I'm working on making this faster, mainly by doing more of these steps at the same time.
+The first drive after INSTALL takes longer, because the mod still has to restart both Mazda
+services. After one good drive it can prepare them before Mazda starts them.
+
+I'm still working on making this faster.
 
 ## Uninstall
 
@@ -86,13 +90,14 @@ I'm working on making this faster, mainly by doing more of these steps at the sa
 2. Insert the stick and choose **UNINSTALL**.
 3. When the screen says it is removed, restart the headunit.
 
-This restores the original startup file, checks it, and deletes the mod and its Wi-Fi
-password from the car. A factory reset may not remove the mod.
+This restores the two original startup files, checks them, and deletes the mod and its Wi-Fi
+password from the car. Uninstall before a Mazda software update, a dealer visit or
+selling the car. A factory reset may not remove the mod.
 
 ## Safety
 
 - Install and uninstall while parked. Do not turn the car off during either.
-- The mod changes a system file that runs at startup. As with any such change, a fault
+- The mod changes two system files that run at startup. As with any such change, a fault
   could stop the head unit from starting normally. There is no proven way to recover
   one that no longer starts.
 - It starts only if the firmware, its own files and the dongle all check out. After
@@ -119,6 +124,7 @@ password from the car. A factory reset may not remove the mod.
 | The connection is unstable | Set `wifi_band = 2.4`. |
 | The session ended after the dongle came loose | Push the dongle in firmly and give it two or three minutes. If nothing happens, restart the car. |
 | Sound but a black screen | Wait 30 seconds, then turn the phone's Bluetooth off and on. If that does not help, restart the car. Please report it in an issue. |
+| Sound lags behind a video or lyrics on the phone | Known issue, cause not found yet. |
 | Music stays silent after a Gemini question | Restart the car. |
 | The head unit restarts during a session | Set `crash_log = on`. If it happens again, choose **SAVE LOGS** and attach the newest file in `logs` to an issue. |
 

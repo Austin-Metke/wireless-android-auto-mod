@@ -9,10 +9,11 @@ import { execFileSync } from 'node:child_process';
 
 const source = fs.readFileSync(new URL('./shim.c', import.meta.url), 'utf8');
 const fn = name => source.match(new RegExp(`^(?:static )?(?:void|int|unsigned) ${name}\\([^\\n]*\\) \\{[\\s\\S]*?\\n\\}`, 'm'))?.[0];
-const names = ['waa_video_gen_get', 'waa_video_active', 'waa_session_status', 'waa_note_projection',
+const names = ['waa_video_gen_get', 'waa_video_active', 'waa_session_status', 'waa_pic_phone', 'waa_note_projection',
   'waa_grant_video_focus', 'waa_request_projection', 'waa_replay_projection_on', 'waa_complete_video_sink',
-  'waa_regrant_video'];
+  'waa_regrant_video', 'waa_not_in_reverse', 'waa_front_again'];
 const functions = names.map(fn);
+const fronts = source.match(/^#define FRONT_[A-Z]+ [0-9]+$/gm); assert.equal(fronts.length, 2);
 const skips = source.match(/^#define WAA_SKIP_[A-Z]+ [0-9]+$/gm);
 assert.ok(functions.every(Boolean) && skips?.length === 6);
 // RUN90: no diagnostic wait after the focus answer on the starter thread.
@@ -22,6 +23,15 @@ const test = `
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
+#define sleep fake_sleep
+#define REVERSE_PATH "${work}/reverse"
+${fronts.join('\n')}
+static unsigned waa_front_gen, waa_front_age, waa_front_lost, waa_front_state;
+static volatile unsigned waa_pic_last, waa_pic_rearm, waa_pic_early;
+static unsigned waa_pic_state;
+static unsigned waa_frames(void) { return 77; }
 typedef int (*status_fn)(void *, void *);
 typedef void (*waa_rfc_fn)(void *, unsigned);
 typedef void (*waa_proj_fn)(void *, unsigned);
@@ -144,7 +154,43 @@ static void skipped(const char *kind, unsigned why, unsigned state) {
 }
 static void regrant_reset(void) { reset(); waa_focus_done_gen = 1; waa_phone_projection = 0x404; }
 static void passes(int n) { while (n--) waa_regrant_video(); }
+static void rev(const char *v) {
+    FILE *f; remove(REVERSE_PATH); if (!v) return;
+    f = fopen(REVERSE_PATH, "w"); assert(f); fputs(v, f); fclose(f);
+}
+static void front_reset(void) {
+    reset(); waa_focus_done_gen = waa_focus_requested_gen = 1; waa_projection_replay_done = 1; rev("1\\n");
+    waa_front_gen = waa_front_age = waa_front_lost = waa_front_state = 0;
+}
+static void front(int n, unsigned vs) { while (n--) { vm_buf[1] = vs; waa_front_again(); } }
 int main(void) {
+    // 1.5.1: lost 6 s after the first picture and not back 3 s later: asked for once.
+    front_reset(); front(3, 3); front(3, 4); front(3, 0); assert(!focus_calls);
+    front(1, 0); assert(focus_calls == 1 && vm_buf[1] == 3 && !waa_projection_replay_done);
+    assert(!strcmp(last_status, "front_again=called\\n"));
+    front(5, 4); front(100, 0); assert(focus_calls == 1);
+    // Mazda gives it back by itself (1.4.3): nothing. Lost again: the wait starts anew.
+    front_reset(); front(4, 4); front(2, 0); front(3, 4); front(3, 0); assert(!focus_calls); front(1, 0); assert(focus_calls == 1);
+    // The driver leaves after the window: never undone.
+    front_reset(); front(15, 4); front(200, 0); assert(!focus_calls);
+    // Never shown yet, or on its way out: not ours to repeat.
+    front_reset(); front(200, 0); assert(!focus_calls);
+    front_reset(); front(3, 4); front(100, 5); assert(!focus_calls);
+    // In reverse, or no readable signal: the camera stays, also afterwards.
+    front_reset(); rev("0\\n"); front(3, 4); front(4, 0); assert(!strcmp(last_status, "front_again=reverse\\n"));
+    rev("1\\n"); front(100, 0); assert(!focus_calls);
+    front_reset(); rev(0); front(3, 4); front(100, 0); assert(!focus_calls);
+    // 1.6.1: not while the picture check has the screen taken back.
+    front_reset(); front(3, 4); waa_pic_state = 2; front(100, 0); assert(!focus_calls); waa_pic_state = 0;
+    // No session, no first answer yet, wired mode, objects missing.
+    front_reset(); front(3, 4); waa_last = 0x300; front(100, 0); assert(!focus_calls);
+    front_reset(); waa_focus_done_gen = 0; front(3, 4); front(100, 0); assert(!focus_calls);
+    front_reset(); waa_mode = 2; front(3, 4); front(100, 0); assert(!focus_calls);
+    front_reset(); available = 0; front(100, 0); assert(!focus_calls);
+    // A new session gets its own chance.
+    front_reset(); front(3, 4); front(9, 0); assert(focus_calls == 1);
+    waa_video_gen = waa_video_setup_gen = waa_focus_requested_gen = waa_focus_done_gen = 2;
+    front(3, 4); front(9, 0); assert(focus_calls == 2);
     // 1.1.1: no ON after the grant: retries as unsolicited, bounded.
     regrant_reset(); passes(3); assert(!regrants); passes(1); assert(regrants == 1 && last_uns == 1);
     passes(200); assert(regrants == 6);
@@ -166,6 +212,13 @@ int main(void) {
     // A new session gets fresh tries once it has its own first grant.
     regrant_reset(); passes(200); waa_video_gen = 2; passes(50); assert(regrants == 6);
     waa_focus_done_gen = 2; passes(200); assert(regrants == 12);
+    // 1.6.3: ON before the car's request is remembered; OFF, a later ON and the replay clear it.
+    reset(); waa_focus_done_gen = 0; waa_note_projection(0, 0x404); assert(!waa_pic_early); waa_note_projection(0, 0x401); assert(waa_pic_early == 1);
+    waa_note_projection(0, 0x402); assert(!waa_pic_early); waa_note_projection(0, 0x401); assert(waa_pic_early == 1);
+    waa_focus_done_gen = 1; waa_note_projection(0, 0x401); assert(!waa_pic_early);
+    reset(); waa_pic_early = 1; vm_buf[1] = 4; waa_replay_projection_on(1); assert(!calls && waa_pic_early == 1);
+    reset(); waa_pic_early = 1; waa_replay_projection_on(1); assert(calls == 1 && !waa_pic_early);
+    reset();
     reset(); waa_replay_projection_on(1); assert(calls == 1 && samples == 2 && events == 2);
     assert(!strcmp(last_status, "vprojection_replay=called\\n"));
     assert(!strcmp(last_kind, "projection_replay") && last_type == 0x401 && last_value == 4);
@@ -303,3 +356,4 @@ fs.writeFileSync(path.join(work, 'test.c'), test);
 execFileSync('cc', ['-std=c11', '-Wall', '-Wextra', '-Werror', '-o', path.join(work, 'test'), path.join(work, 'test.c')]);
 execFileSync(path.join(work, 'test'));
 console.log('Video lifecycle: fallback guards; three reconnects; stale work cancellation; SETUP readiness before/during/after focus delay; no SETUP no focus; CONFIG/ON latch; duplicate SETUP once; bounded logging; wired observe passed.');
+console.log('ok - 1.5.1: a screen lost right after the first picture is asked for once; never in reverse, never later');

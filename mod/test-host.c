@@ -299,6 +299,46 @@ int main(int argc, char **argv) {
         printf("passthrough wifi=0 swapped=0 updates=0\n");
         return 0;
     }
+    if (!strcmp(argv[1], "waiting")) {
+        /* 1.6.0: our callbacks are in, but until the network details arrive
+         * every one of them only passes on, whatever the state is. */
+        createp_fn create = (createp_fn)dlsym(0, "aap_create_session");
+        unsigned *rec_wifi, *rec_cbs, *rec_updates, *rec_starts, *cbs;
+        unsigned handle = 0, k, info[8] = {0};
+        static const unsigned states[] = {0x300, 0x301, 0x303, 0x302, 0x303, 0x300};
+        if (!from_shim(create)) { printf("not-shim create\n"); return 1; }
+        for (i = 0; i < 19; i++) test_cbs[i] = 0x7000 + i;
+        test_cbs[0] = (unsigned)test_orig_error;
+        test_cbs[1] = (unsigned)test_orig_status;
+        test_cbs[2] = (unsigned)test_orig_stream;
+        test_cbs[3] = (unsigned)test_orig_projection;
+        test_cbs[4] = (unsigned)test_orig_audio;
+        rec_wifi = (unsigned *)fake_lib("waa_t_create_wifi");
+        rec_cbs = (unsigned *)fake_lib("waa_t_create_cbs");
+        rec_updates = (unsigned *)fake_lib("waa_t_update_calls");
+        rec_starts = (unsigned *)fake_lib("waa_t_start_calls");
+        if (!rec_wifi || !rec_cbs || !rec_updates || !rec_starts) return 1;
+        if (create((void *)0x11, (void *)0x2222, (void *)test_cbs, (void *)&handle)) { printf("waiting create\n"); return 1; }
+        if (*rec_wifi != 0) { printf("waiting wifi-not-null\n"); return 1; }
+        cbs = (unsigned *)*rec_cbs;
+        if (cbs == (unsigned *)test_cbs) { printf("waiting not-swapped\n"); return 1; }
+        for (k = 0; k < 5; k++) if (!from_shim((void *)cbs[k])) { printf("waiting slot%u\n", k); return 1; }
+        for (k = 0; k < sizeof(states) / sizeof(states[0]); k++) {
+            info[0] = states[k];
+            if (((two_fn)cbs[1])((void *)0x1111, (void *)info) != 7 || orig_calls != k + 1 || orig_last_state != states[k]) {
+                printf("waiting state %x not passed on\n", states[k]);
+                return 1;
+            }
+        }
+        if (((three_fn)cbs[0])((void *)0x1111, (void *)5, (void *)0) != 19 || err_calls != 1) { printf("waiting error\n"); return 1; }
+        if (((two_fn)cbs[2])((void *)0x1111, (void *)info) != 11 || stream_calls != 1) { printf("waiting stream\n"); return 1; }
+        if (((two_fn)cbs[3])((void *)0x1111, (void *)info) != 13 || proj_calls != 1) { printf("waiting projection\n"); return 1; }
+        if (((two_fn)cbs[4])((void *)0x1111, (void *)info) != 17 || audio_calls != 1) { printf("waiting audio\n"); return 1; }
+        sleep(3);
+        if (*rec_updates != 0 || *rec_starts != 0) { printf("waiting asked aap_service\n"); return 1; }
+        printf("waiting ok\n");
+        return 0;
+    }
     if (!strcmp(argv[1], "wireless")) {
         createp_fn create = (createp_fn)dlsym(0, "aap_create_session");
         unsigned *rec_wifi, *rec_cbs;

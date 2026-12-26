@@ -1,5 +1,90 @@
 # Changelog
 
+## 1.6.6
+
+- Faster start: the check that the car's Bluetooth service has been stable for 15
+  seconds now counts from the start of that service. Before, it counted from the
+  moment the mod first looked, which cost about 5 seconds.
+- One preparation step now runs while the mod waits for the dongle anyway.
+
+## 1.6.5
+
+- Faster start: from the second start after INSTALL on, the dongle no longer waits
+  for the car's own Wi-Fi. It gets a network name of its own, so the two cannot get
+  in each other's way.
+- The logs now show when a hidden picture was brought back.
+
+## 1.6.4
+
+- New: `video_fps = 60` in settings.txt uses the car's own 60 pictures per second
+  instead of 30. 30 stays the default. Choose INSTALL again after changing it.
+
+## 1.6.3
+
+- Sound but no picture after switching the car off and on: the phone could start
+  its video before Mazda's screen had asked for it. Mazda then never opened
+  Android Auto, and selecting it did nothing. The video is now restarted once.
+- While that is so, taps on Mazda's own screen no longer reach the phone.
+
+## 1.6.2
+
+- A restart soon after Android Auto had connected was taken for a crash, so the
+  next start was the careful, slow one (over three minutes). A start now counts
+  as good ten seconds after the phone has connected.
+- The early start waited until 120 s for a file that Mazda's service manager had
+  already deleted. It now asks for the service manager's own event.
+- Bluetooth is prepared before the car shows its USB devices (about 30 s), so it
+  no longer has to be restarted. Without a dongle this is taken back.
+
+## 1.6.1
+- Fixes sound without a picture after the car was switched off and on again. The mod now
+  watches the car's video decoder. If Android Auto is on the screen and no frame arrives
+  for 6 seconds, it unlocks the car's player and makes the phone start its video again,
+  up to three times. If that does not help, the phone is made to reconnect, twice at most.
+  Never in reverse, and never after you left Android Auto.
+- The saved report shows whether the picture arrived.
+
+## 1.6.0
+- Installed: from the second drive on, the mod's Android Auto library and Bluetooth
+  settings are in place before Mazda starts the services that use them. Nothing is
+  restarted any more, and the dongle's network starts as soon as Mazda's own Wi-Fi is up.
+  Android Auto should appear well before the car has finished starting.
+- The first drive after INSTALL starts as in 1.5.2. It saves checked copies of the files
+  the early start needs, and only a drive on which the phone connected does so.
+- No order is assumed: each file is put in place first, and only then the mod looks
+  whether its service already runs. If it does, that service is restarted later, as before.
+- Each early start uses up a flag, which only a good start sets again. After a crash or a
+  power cut the next start is Mazda's own order, and after two crashes or two starts
+  without a connection the early start turns itself off. The mod itself stays on. INSTALL
+  gives it another try.
+- INSTALL now changes two startup files, `stage_gap2.sh` and `stage_2.sh`. UNINSTALL puts
+  both back.
+- After a failed start only the next start is slow, not all later ones. After the third
+  failure they stay slow.
+
+## 1.5.2
+- Installed: the Bluetooth restart now uses the pause the dongle needs anyway, and
+  Mazda's Bluetooth connection service is restarted right after it instead of about
+  16 seconds later. Each step still waits for the one before it. If that service leaves
+  once more in your car, the mod goes back to the longer wait by itself.
+- The log shows when the car's storage became available.
+
+## 1.5.1
+- When Mazda's interface takes the screen back within seconds of the first picture, the
+  mod asks for it again, once. Never in reverse, and never if you leave Android Auto later.
+- Installed: the Bluetooth data service is restarted while the dongle's network is still
+  coming up, which should save about 10 more seconds.
+- The saved session keeps the first picture events.
+
+## 1.5.0
+- Installed: Android Auto comes up sooner, by about 30 seconds in the test car. The car's
+  Bluetooth data service is restarted first, as soon as the car's service manager reports
+  that everything is running, and Android Auto is restarted while Mazda's Bluetooth
+  connection manager is still coming back. Before, one waited for the other.
+- The checks of the mod's and the car's files take one pass each, and the records kept in
+  memory no longer flush the car's storage about 90 times during the start.
+- After a start that went wrong, the next one still uses the old order and the 120 s wait.
+
 ## 1.4.3
 - Fixes INSTALL over an older version sometimes saying "Installed" although nothing
   started afterwards. INSTALL now moves the old version aside first and checks that every

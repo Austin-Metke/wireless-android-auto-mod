@@ -7,7 +7,7 @@
 # it the Wi-Fi info, so no userspace listener is started. No phone payload is
 # logged; credentials travel only through mode-0600 runtime files.
 
-WAA_STEP5C_VERSION=1.4.3
+WAA_STEP5C_VERSION=1.6.6
 TEST=${WAA_TEST_MODE:-0}
 if [ "$TEST" = 1 ]; then
     case "${WAA_ROOT:-}" in /*) ;; *) exit 1 ;; esac
@@ -82,7 +82,7 @@ SETTINGS="$USB/settings.txt"
 # unplugged or the car is switched off.
 RESIDENT=${WAA_RESIDENT:-0}
 RESIDENT_DIR="$WAA_ROOT/tmp/mnt/data_persist/waa"
-SETTINGS_ON=0 SET_BAND=5 SET_TOUCH=off SET_ETH=off SET_CRASH=off SET_TAIL=off SET_BAD=
+SETTINGS_ON=0 SET_BAND=5 SET_TOUCH=off SET_ETH=off SET_CRASH=off SET_TAIL=off SET_FPS=30 SET_BAD=
 settings_read() {
     local line key val n=0 tab cr
     [ -f "$SETTINGS" ] && [ ! -L "$SETTINGS" ] || return 0
@@ -104,9 +104,10 @@ settings_read() {
             ethernet_ssh=off|ethernet_ssh=on) SET_ETH=$val ;;
             crash_log=off|crash_log=on) SET_CRASH=$val ;;
             voice_tail=off|voice_tail=on) SET_TAIL=$val ;;
+            video_fps=30|video_fps=60) SET_FPS=$val ;;
             logs=off|logs=on) ;; # read by boot.sh
             *) SET_BAD="${SET_BAD:+$SET_BAD, }$n"
-                case "$key" in wifi_band) SET_BAND=5 ;; touch) SET_TOUCH=off ;; ethernet_ssh) SET_ETH=off ;; crash_log) SET_CRASH=off ;; esac ;;
+                case "$key" in wifi_band) SET_BAND=5 ;; touch) SET_TOUCH=off ;; ethernet_ssh) SET_ETH=off ;; crash_log) SET_CRASH=off ;; video_fps) SET_FPS=30 ;; esac ;;
         esac
     done < "$SETTINGS"
     [ "${#SET_BAD}" -le 12 ] || SET_BAD="$(printf '%.9s' "$SET_BAD")..."
@@ -171,6 +172,7 @@ RATES=default
 DSCP_CHAIN=0
 DSCP_MODS="$WAA_ROOT/lib/modules/3.0.35/kernel/net"
 AAP_TMO=off
+AAP_TMO_DONE=0
 # 1.0.58f: the overlay no longer bind-mounts anything over /etc. Every
 # 1.0.58c-e overlay run failed, the unedited control (RUN176) too. attr_mount
 # only stages the copies in $AAWL; the shim swaps aap_create_session's XML
@@ -277,6 +279,10 @@ UW_DRV=rtl8821au
 UW_PARAMS="rtw_power_mgnt=0 rtw_ips_mode=0 rtw_led_ctrl=0 rtw_switch_usb_mode=0 rtw_country_code=US rtw_regd_src=0"
 UW_BAND=5
 UW_IF_WAIT_SECS=${WAA_UW_IF_WAIT_SECS:-300}
+# 1.6.5: loaded before Mazda's own Wi-Fi, the dongle must not become wlan0. It
+# gets a name of its own, so the order of the two does not matter any more.
+UW_OWN_NAME="ifname=waa%d if2name=waa%d"
+UW_PRE=0 UW_SEEN=
 UW_SAVE_WAIT_SECS=${WAA_UW_SAVE_WAIT_SECS:-600}
 UW_SAVED=0 UW_SAVE_FAILS=0 UW_UP=0
 MENU_SECS=${WAA_MENU_SECS:-20}
@@ -292,6 +298,8 @@ MENU_WAIT_SECS=${WAA_MENU_WAIT_SECS:-240}
 # touched. Both stock files are hash-checked first and the copies after.
 FPS_FLAG="$USB/WAA-FPS-30"
 [ "$SETTINGS_ON" = 0 ] || FPS_FLAG=$SETTINGS
+# 1.6.4: video_fps = 60 leaves the car's own 60 fps settings in place.
+[ "$SETTINGS_ON:$SET_FPS" != 1:60 ] || FPS_FLAG=$SETTINGS.no-fps30
 ATTR_SHA256=bc852037615dcb4e4eb24ab6f30a2e6f817fe00a22a2f767478b25f75b036812
 ATTR_UCP_SHA256=6a59ae58b903af4a943dfc2cd94560128b2d42f3d097c8c82d43b5d899c17063
 ATTR_FPS_SHA256=d22672ffbeb7533ad085bead2646f25d4267f7f4bd0b9ce64db3b38e8b2d98b7
@@ -349,8 +357,11 @@ STALL_TEXT="The phone did not finish connecting.\nPress DONE and wait about a mi
 
 # The USB is mounted without sync on the car, so every record is flushed: the
 # last mark on disk must identify the last stage reached if the board resets.
-kv() { [ -z "$OUT" ] || { printf '%s=%s\n' "$1" "$2" >> "$OUT/report.txt"; sync; }; }
-mark() { [ -z "$OUT" ] || { printf '%s %s\n' "$(date +%s)" "$1" >> "$OUT/marks.txt"; sync; }; }
+# 1.5.0: not when installed. The records are in RAM then, and a flush is of all the
+# car's storage: about 90 of them held up the start while the car was writing too.
+flush() { [ "$RESIDENT" = 1 ] || sync; }
+kv() { [ -z "$OUT" ] || { printf '%s=%s\n' "$1" "$2" >> "$OUT/report.txt"; flush; }; }
+mark() { [ -z "$OUT" ] || { printf '%s %s\n' "$(date +%s)" "$1" >> "$OUT/marks.txt"; flush; }; }
 fail() { RESULT=$1; MESSAGE=$2; exit 1; }
 
 close_popup() {
@@ -552,6 +563,7 @@ crash_write() {
         echo "--- sessions"; tail -n 40 "$OUT/sessions.txt" 2>/dev/null
         echo "--- services"; service_events
         echo "--- shim"; tail -n 40 "$STATUS" 2>/dev/null
+        echo "--- picture, first events"; grep -hE '^[0-9]+:[0-9]+ (projection|focus_origin|front)' "$AAWL/audio-events" 2>/dev/null | head -n 30
         echo "--- audio"; tail -n 40 "$AAWL/audio-events" 2>/dev/null
         echo "--- kernel"
         dmesg 2>/dev/null | grep -iE 'oops|panic|segfault|unhandled|out of memory|oom|killed process|watchdog|usb .*(disconnect|reset)|8821au.*(error|fail)' |
@@ -681,8 +693,9 @@ video_unlock() {
 video_unlock_loop() {
     local last= now burst=0 n
     while kill -0 "$$" 2>/dev/null && [ -d "$WORK" ]; do
-        if [ -e "$WORK/unlock-now" ]; then
-            rm -f "$WORK/unlock-now"
+        # The second one comes from the library when no picture arrives.
+        if [ -e "$WORK/unlock-now" ] || [ -e "$AAWL/unlock-now" ]; then
+            rm -f "$WORK/unlock-now" "$AAWL/unlock-now"
             burst=$UNLOCK_BURST last=
         fi
         if [ "$burst" -gt 0 ] || session_is_down; then
@@ -699,7 +712,7 @@ video_unlock_loop() {
         else
             # A request must not wait for the end of the pause.
             n=0
-            while [ "$n" -lt "$UNLOCK_SECS" ] && [ ! -e "$WORK/unlock-now" ]; do
+            while [ "$n" -lt "$UNLOCK_SECS" ] && [ ! -e "$WORK/unlock-now" ] && [ ! -e "$AAWL/unlock-now" ]; do
                 sleep 1
                 n=$((n + 1))
             done
@@ -829,6 +842,22 @@ dongle_wait() {
     done
     return 1
 }
+# 1.6.1: the library has asked the phone three times to start its video again and
+# no picture came. Then the network is started again, as after the car was
+# switched off and on: the phone reconnects by itself and starts from nothing.
+# Twice at most, so that a real fault does not end in a circle.
+PICTURE_RETRIES=0
+picture_check() {
+    [ -e "$AAWL/picture-failed" ] || return 0
+    rm -f "$AAWL/picture-failed"
+    [ "$PICTURE_RETRIES" -lt 2 ] && ! session_is_down && ! dongle_lost || return 0
+    PICTURE_RETRIES=$((PICTURE_RETRIES + 1))
+    mark picture-reconnect
+    ap_stop_procs
+    aa_screen_leave
+    ap_resume || mark ap-resume-failed
+    video_unlock_soon
+}
 quiet_hold() {
     local i=0 down=0 was=up drops=0
     HOLD_TRIMS=0
@@ -836,6 +865,8 @@ quiet_hold() {
     hold_begin
     kv viewing_secs "$QUIET_HOLD_SECS"
     mark viewing-start
+    bca_kick_check
+    kit_save
     touch_lockout_lift
     crash_log_start
     done_ack=timer
@@ -856,6 +887,7 @@ quiet_hold() {
             down=0
             was=up
         fi
+        picture_check
         if dongle_lost; then
             # Mazda's touch lockout is back on while there is no session.
             touch_lockout_restore
@@ -1029,6 +1061,9 @@ sha256_of() {
     value=$(openssl dgst -sha256 "$1" 2>/dev/null) || return 1
     printf '%s\n' "${value##* }"
 }
+# 1.5.0: many files with one openssl: starting it once per file took seconds while
+# the car was starting up. Prints one hash a line, in the order given.
+sha256_list() { openssl dgst -sha256 "$@" 2>/dev/null | sed 's/^.*)= *//'; }
 inode_of() { stat -c %i "$1" 2>/dev/null; }
 firmware() {
     local ini="$WAA_ROOT/jci/version.ini" ver patch
@@ -1048,7 +1083,8 @@ is_wcp() {
     ps 2>/dev/null | grep -q '[s]m_WCP\.conf'
 }
 verify_layout() {
-    local rel expected
+    local rel expected want= got
+    set --
     for rel in bds/bds lib/libjcibds-interface-common.so lib/libjcibds-interface-dbus.so lib/libjcibdsdbusservice.so; do
         case "$rel" in
             bds/bds) expected=3afd74c7385023ad97855bc75c259c06c64e4e3d6f237bdc8214568ad66a9198 ;;
@@ -1056,16 +1092,22 @@ verify_layout() {
             lib/libjcibds-interface-dbus.so) expected=3236aed7089ef9210e2fe66a9b5d44937144d4ffe8215fb0eb03fc4f25c9e4aa ;;
             lib/libjcibdsdbusservice.so) expected=71b8956f7b61269a6ee1705e1b16fe66db540e23808d290ae0057b4bd4a6649d ;;
         esac
-        [ "$(sha256_of "$WAA_ROOT/jci/$rel")" = "$expected" ] || return 1
+        want="$want $expected"
+        set -- "$@" "$WAA_ROOT/jci/$rel"
     done
+    got=$(sha256_list "$@")
+    # Unquoted: the hashes one after the other, whatever separates them.
+    # shellcheck disable=SC2086
+    [ "$(echo $got)" = "$(echo $want)" ]
 }
 verify_payload() {
-    local expected rel extra actual count=0 seen='|'
+    local expected rel extra got want= count=0 seen='|'
+    set --
     [ -f "$USB/PAYLOAD.SHA256" ] && [ ! -L "$USB/PAYLOAD.SHA256" ] || return 1
     while read -r expected rel extra; do
         [ -z "$extra" ] || return 1
         case "$rel" in
-            install-patches.sh|aawl-shim.so|aac-hook.bin|pty-watch.awk|throughput-watch.awk|tx-trace.sh|tx-trace.awk|join-watch|wl-cca|waa-handshake|TOUCHTUNE.ID|LAUNCHER.NAME|jci-autoupdate|8821au.ko|boot.sh|rescue.sh|resident.sh|stage_gap2.hooked.sh|usb-ids.txt) ;;
+            install-patches.sh|aawl-shim.so|aac-hook.bin|pty-watch.awk|throughput-watch.awk|tx-trace.sh|tx-trace.awk|join-watch|wl-cca|waa-handshake|TOUCHTUNE.ID|LAUNCHER.NAME|jci-autoupdate|8821au.ko|boot.sh|rescue.sh|resident.sh|stage_gap2.hooked.sh|usb-ids.txt|early.sh|stage_2.hooked.sh) ;;
             *) return 1 ;;
         esac
         case "$seen" in *"|$rel|"*) return 1 ;; esac
@@ -1073,15 +1115,18 @@ verify_payload() {
         [ "${#expected}" = 64 ] || return 1
         case "$expected" in *[!0-9a-f]*) return 1 ;; esac
         [ -f "$USB/$rel" ] && [ ! -L "$USB/$rel" ] || return 1
-        actual=$(sha256_of "$USB/$rel") || return 1
-        [ "$actual" = "$expected" ] || return 1
+        want="$want $expected"
+        set -- "$@" "$USB/$rel"
         [ "$rel" = aawl-shim.so ] && SHIM_SHA256=$expected
         count=$((count + 1))
     done < "$USB/PAYLOAD.SHA256"
-    # 19 with the dongle driver, which WAA-USB-WIFI requires, and the
-    # permanent install's five files.
-    case "$seen" in *'|8821au.ko|'*) [ "$count" = 19 ] || return 1 ;;
+    # 21 with the dongle driver, which WAA-USB-WIFI requires, and the
+    # permanent install's seven files.
+    case "$seen" in *'|8821au.ko|'*) [ "$count" = 21 ] || return 1 ;;
         *) [ "$count" = 13 ] && [ "$USBWIFI" = 0 ] || return 1 ;; esac
+    got=$(sha256_list "$@")
+    # shellcheck disable=SC2086
+    [ "$(echo $got)" = "$(echo $want)" ] || return 1
     [ -n "$SHIM_SHA256" ]
 }
 # Process name to PID via /proc/N/comm, using the shell's read (no fork per PID).
@@ -2164,7 +2209,7 @@ fw_stats_snap() {
         }' "$fn" "$fd" "$fs" 2>/dev/null |
         grep -E '^[a-z]+ ([0-9]{1,3}:[0-9]{1,2}|none) st=[a-z]+( [a-z0-9_]+=([0-9]{1,3}[kmg]?|none))+$' \
         >> "$OUT/fw-stats.txt"
-    sync
+    flush
 }
 # Runs in the link sampler after each sample: one drop pass, armed by pre.
 fw_stats_drop_check() {
@@ -2367,7 +2412,7 @@ audio_diag_sample() {
     join_export
     # Flush while the session is alive, not only at cleanup: a deliberate
     # reboot/pull can still lose the current interval, but not all late data.
-    sync
+    flush
 }
 # Observe existing samples rather than reading driver_state again: it takes
 # the radio mutex. RUN131 stalled before DHCP/TCP, with only VO packets in
@@ -2440,10 +2485,13 @@ audio_diag_start() {
     tx_trace_start
     mark audio-diag-start
     link_diag_start
-    audio_diag_sample
+    # 1.5.1: the first sample takes seconds while the car is starting. Installed,
+    # it no longer holds up the restart of jciAAPA.
+    [ "$FAST" = 1 ] || audio_diag_sample
     (
         trap - 0 HUP INT TERM
         n=0
+        [ "$FAST" = 0 ] || audio_diag_sample
         while [ -f "$WORK/audio-diag-active" ] && [ "$n" -lt 360 ]; do
             sleep "$DIAG_SAMPLE_SECS"
             [ -f "$WORK/audio-diag-active" ] || break
@@ -2542,14 +2590,18 @@ sm_running() { grep -q SM_SERVER_CMD_RUNNING "$SM_EVENTS" 2>/dev/null; }
 BCA_SECS=${WAA_BCA_SECS:-30}
 BCA_SETTLE=${WAA_BCA_SETTLE:-2}
 FIRST_EVENT=1
-bca_back() {
-    awk -F, -v t="$1" '$2 == "jciBCA" && $3 == "SM_SVC_CMD_STARTED" && $NF + 0 >= t + 0 { f = 1 } END { exit !f }' "$SM_EVENTS" 2>/dev/null
+# $1 = service, $2 = STARTED or STOPPED, $3 = uptime: has it been since then?
+sm_event() {
+    awk -F, -v s="$1" -v e="SM_SVC_CMD_$2" -v t="$3" '$2 == s && $3 == e && $NF + 0 >= t + 0 { f = 1 } END { exit !f }' "$SM_EVENTS" 2>/dev/null
 }
+bca_back() { sm_event jciBCA STARTED "$1"; }
 bca_wait() {
-    local n
+    local n limit=$BCA_SECS
     grep -q ',jciBCA,' "$SM_EVENTS" 2>/dev/null || { kv bca_wait no-file; return 0; }
     until bca_back "$1"; do
-        if [ $(($(up_now) - $1)) -ge "$BCA_SECS" ]; then
+        # 1.5.0: gone and not back yet: the phone would meet the same trouble.
+        [ "$limit" != "$BCA_SECS" ] || ! sm_event jciBCA STOPPED "$1" || limit=$((BCA_SECS + 15))
+        if [ $(($(up_now) - $1)) -ge "$limit" ]; then
             kv bca_wait timeout
             mark bca-timeout
             return 0
@@ -2563,10 +2615,34 @@ bca_wait() {
     n=$(wc -l < "$WORK/pty.events")
     [ "$n" -le 1 ] || FIRST_EVENT=$n
 }
+# 1.6.6: uptime at which process $1 started, from the kernel (field 22 of its
+# stat, in 1/100 s). Anything that cannot be right counts as "just now".
+proc_since() {
+    local now s
+    now=$(up_now)
+    s=$(sed 's/^.*) //' "$WAA_ROOT/proc/$1/stat" 2>/dev/null | awk '{ printf "%d", $20 / 100; exit }')
+    case "$s" in ''|*[!0-9]*) s=$now ;; esac
+    [ "$s" -gt 0 ] && [ "$s" -le "$now" ] || s=$now
+    echo "$s"
+}
 up_now() { local u rest; read -r u rest < "$WAA_ROOT/proc/uptime"; echo "${u%%.*}"; }
 services_up() {
     proc_pid "$AAPA" >/dev/null && proc_pid aap_service >/dev/null && first_pid bds >/dev/null &&
         on_bus com.jci.aapa && on_bus com.jci.bds
+}
+services_same() {
+    [ "$(proc_pid "$AAPA")" = "$AAPA_PID" ] && [ "$(proc_pid aap_service)" = "$SVC_PID" ] && [ "$(first_pid bds)" = "$BDS_PID" ]
+}
+# 1.5.1: called at every step of the Wi-Fi start: the BDS restart no longer waits
+# for the network. Only on the service manager's own signal; without it, or if a
+# service was replaced, services_settled decides later as before.
+bds_early() {
+    [ "$FAST" = 1 ] && [ "$BDS_RESTARTED" = 0 ] || return 0
+    [ "$(up_now)" -ge "$FAST_FLOOR" ] && sm_running && services_same || return 0
+    kv start_signal sm-running
+    kv fast_start yes
+    kv restart_at_s "$(cap999 "$(up_now)")"
+    bds_begin
 }
 services_settled() {
     [ "$FAST" = 1 ] || return 0
@@ -2578,7 +2654,7 @@ services_settled() {
         fi
         sleep 1
     done
-    if [ "$(proc_pid "$AAPA")" != "$AAPA_PID" ] || [ "$(proc_pid aap_service)" != "$SVC_PID" ] || [ "$(first_pid bds)" != "$BDS_PID" ]; then
+    if ! services_same; then
         kv fast_start unsettled
         while [ "$(up_now)" -lt "$UPTIME_MIN" ]; do sleep 1; done
         AAPA_PID=$(proc_pid "$AAPA") && SVC_PID=$(proc_pid aap_service) && BDS_PID=$(first_pid bds) ||
@@ -2631,23 +2707,30 @@ wait_aapa() {
     done
     return 1
 }
-wait_bds_ready() {
-    local previous=$1 expected=$2 pid copy deadline
+# Prints the PID of the new BDS once it has read the wanted configuration and
+# is on the bus.
+wait_bds_new() {
+    local previous=$1 expected=$2 pid deadline
     deadline=$(($(date +%s) + READY_SECS))
     while [ "$(date +%s)" -lt "$deadline" ]; do
         pid=$(first_pid bds)
-        copy=$(sha256_of "$WAA_ROOT/tmp/BdsConfiguration.xml")
-        if [ -n "$pid" ] && [ "$pid" != "$previous" ] &&
-           [ "$copy" = "$expected" ] && on_bus com.jci.bds; then
-            sleep "$STABLE_SECS"
-            [ "$(first_pid bds)" = "$pid" ] &&
-                [ "$(sha256_of "$WAA_ROOT/tmp/BdsConfiguration.xml")" = "$expected" ] &&
-                on_bus com.jci.bds && return 0
-            return 1
+        if [ -n "$pid" ] && [ "$pid" != "$previous" ] && bds_same "$pid" "$expected"; then
+            printf '%s\n' "$pid"
+            return 0
         fi
         sleep 1
     done
     return 1
+}
+bds_same() {
+    [ "$(first_pid bds)" = "$1" ] &&
+        [ "$(sha256_of "$WAA_ROOT/tmp/BdsConfiguration.xml")" = "$2" ] && on_bus com.jci.bds
+}
+wait_bds_ready() {
+    local pid
+    pid=$(wait_bds_new "$1" "$2") || return 1
+    sleep "$STABLE_SECS"
+    bds_same "$pid" "$2"
 }
 rand_hex() {
     od -An -tx1 -N "$1" "$WAA_ROOT/dev/urandom" 2>/dev/null | tr -d ' \n'
@@ -2940,6 +3023,8 @@ voice_tail_apply() {
     fi
 }
 aap_timeouts_apply() {
+    [ "$AAP_TMO_DONE" = 0 ] || return 0
+    AAP_TMO_DONE=1
     if ! flag WAA-AAP-TIMEOUTS; then
         flag WAA-AAP-PING || { kv aap_timeouts off; return 0; }
         # 1.0.62: RUN201 stayed CONNECTED 25 s with the ping at 15 s, then
@@ -3814,6 +3899,9 @@ note_old_aapa() {
 }
 recover_stock() {
     local previous pid rc=0
+    # Never two service commands at once: let the early jciBCA restart end first.
+    bca_kick_done
+    bca_kick_check
     # Stage 1: stop our own responder and monitor first; they are safe to kill.
     stop_responder
     # Stage 1b: stop the opt-in inspection sshd before anything else, so no
@@ -3840,6 +3928,9 @@ recover_stock() {
         sleep "$SETTLE_SECS"
     fi
     fw_bcn_restore || rc=1
+    # 1.6.0: an early start can fail while Mazda is still starting; a restart
+    # sent then has hung once (5b run 4).
+    [ "$EARLY" = 0 ] || while ! sm_running && [ "$(up_now)" -lt "$FAST_RESTART" ]; do sleep 1; done
     # Stage 3: restore jciAAPA onto the stock library. The session is
     # already over (the AP is down), so this only ends the shim's view.
     if [ "$SHIM_MOUNTED" = 1 ]; then
@@ -4104,7 +4195,7 @@ resident_menu() {
     st=$(resident_do status)
     case "$st" in
         "hook=stock payload=no "*)
-            menu_ask INSTALL "RUN ONCE" "Install Wireless Android Auto on this car?\nIt then starts by itself when the Wi-Fi dongle is plugged in.\nIt changes one startup file. UNINSTALL puts it back.\nPark first, and keep the car on until it is done." || return 0
+            menu_ask INSTALL "RUN ONCE" "Install Wireless Android Auto on this car?\nIt then starts by itself when the Wi-Fi dongle is plugged in.\nIt changes two startup files. UNINSTALL puts them back.\nPark first, and keep the car on until it is done." || return 0
             resident_install ;;
         hook=unknown*|hook=missing*) return 0 ;;
     esac
@@ -4118,11 +4209,11 @@ resident_menu() {
     case "$st" in *disabled=yes) n="Wireless Android Auto turned itself off after failed starts.\nChoose INSTALL to turn it on again." ;;
         *) n="Wireless Android Auto is installed.\nINSTALL again to use this stick's version and settings.txt?" ;; esac
     if menu_ask INSTALL OTHER "$n"; then resident_install; fi
-    if menu_ask UNINSTALL OTHER "Remove Wireless Android Auto from this car?\nThe original startup file is put back.\nPark first, and keep the car on until it is done."; then
+    if menu_ask UNINSTALL OTHER "Remove Wireless Android Auto from this car?\nThe original startup files are put back.\nPark first, and keep the car on until it is done."; then
         popup "Uninstalling. Do not turn the car off..."
         out=$(resident_do uninstall)
         [ "$out" = uninstalled ] || menu_done "Not removed.\n$out" 1
-        menu_done "Removed. The original startup file is back.\nRestart the car."
+        menu_done "Removed. The original startup files are back.\nRestart the car."
     fi
     if menu_ask "SAVE LOGS" CLOSE "Copy the logs from the car to this stick?"; then
         mount -o rw,remount "$USB" 2>/dev/null
@@ -4190,18 +4281,44 @@ usbwifi_stage() {
     WAA_USBWIFI_STAGED=1 WAA_STICK_MNT="$USB" setsid sh "$UW_DIR/install-patches.sh" </dev/null >/dev/null 2>&1 &
     exit 0
 }
+# From here a fault could crash the car: boot.sh must know of this start.
+usbwifi_attempt() {
+    local rc
+    [ "$RESIDENT" = 1 ] || return 0
+    rc=$(cat "$WAA_ROOT"/sys/class/rtc/rtc*/since_epoch 2>/dev/null | head -n 1)
+    echo "${rc:-0}" > "$RESIDENT_DIR/attempt" && sync && [ -s "$RESIDENT_DIR/attempt" ] ||
+        fail attempt-write "The car's storage is not writable."
+}
+# 1.6.5, early start only: the driver is loaded as soon as Mazda's firewall is
+# up, about 10 s before Mazda's own Wi-Fi. The two modules it needs are Mazda's
+# own files; Mazda's script goes on when they are already there. UW_PRE: 1 =
+# loaded, 2 = did not work, then everything waits for Mazda's Wi-Fi as before.
+usbwifi_pre() {
+    local m
+    UW_PRE=2
+    [ -f "$USB/$UW_KO" ] && [ ! -d "$WAA_ROOT/sys/module/$UW_MOD" ] || return 0
+    usbwifi_attempt
+    for m in compat/compat net/wireless/cfg80211; do
+        [ -d "$WAA_ROOT/sys/module/${m##*/}" ] ||
+            insmod "$WAA_ROOT/lib/modules/3.0.35/kernel/$m.ko" >/dev/null 2>&1
+    done
+    [ -d "$WAA_ROOT/sys/module/cfg80211" ] || return 0
+    # shellcheck disable=SC2086
+    insmod "$USB/$UW_KO" $UW_PARAMS $UW_OWN_NAME >/dev/null 2>&1
+    [ -d "$WAA_ROOT/sys/module/$UW_MOD" ] || return 0
+    UW_PRE=1
+    mark usbwifi-early-loaded
+}
 # Phase B: load the driver, swap the stick for the dongle, adopt its netdev.
 usbwifi_up() {
-    local i=0 rc stick_left=none found_at=none name
+    local i=0 rc stick_left=none found_at=none name settle=3
     mark usbwifi-start
-    # From here a fault could crash the car: boot.sh must know of this start.
-    if [ "$RESIDENT" = 1 ]; then
-        rc=$(cat "$WAA_ROOT"/sys/class/rtc/rtc*/since_epoch 2>/dev/null | head -n 1)
-        echo "${rc:-0}" > "$RESIDENT_DIR/attempt" && sync && [ -s "$RESIDENT_DIR/attempt" ] ||
-            fail attempt-write "The car's storage is not writable."
-    fi
+    [ "$UW_PRE" = 1 ] || usbwifi_attempt
     [ -f "$USB/$UW_KO" ] || fail usbwifi-module "The Wi-Fi dongle driver (8821au.ko) is missing."
-    if [ -d "$WAA_ROOT/sys/module/$UW_MOD" ]; then
+    if [ "$UW_PRE" = 1 ]; then
+        kv usbwifi_module early
+        kv usbwifi_params set
+    elif [ -d "$WAA_ROOT/sys/module/$UW_MOD" ]; then
         kv usbwifi_module already-loaded
     else
         # shellcheck disable=SC2086
@@ -4250,8 +4367,20 @@ usbwifi_up() {
     mark usbwifi-dongle
     popup "Wi-Fi dongle found. Leave it plugged in.\nStarting the Wi-Fi network..."
     # The driver brings the chip up in the background; give it a moment
-    # before hostapd opens it.
-    sleep 3
+    # before hostapd opens it. 1.5.2: BDS does not need the dongle, so its
+    # restart uses that time; hostapd still waits the full three seconds.
+    # 1.6.5: time since it was first seen counts (whole seconds: one spare).
+    if [ -n "$UW_SEEN" ]; then
+        settle=$((UW_SEEN + 4 - $(up_now)))
+        [ "$settle" -le 3 ] || settle=3
+        [ "$settle" -ge 0 ] || settle=0
+    fi
+    sleep "$settle" &
+    i=$!
+    bds_early
+    # 1.6.6: nothing is restarted in the early start, so this pause is free.
+    [ "$EARLY_AAPA$EARLY_BDS" != 11 ] || aap_timeouts_apply
+    wait "$i"
 }
 usbwifi_down() {
     [ "$UW_UP" = 1 ] || return 0
@@ -4350,6 +4479,96 @@ cleanup() {
     popup "$MESSAGE"
     exit "$status_code"
 }
+# --- 1.6.0: early start ---
+# early.sh has put our library and the BDS settings in place before Mazda first
+# started jciAAPA and BDS. EARLY_AAPA / EARLY_BDS: 1 = in place, nothing to
+# restart; 0 = the restart way. Taken over before any check, so that whatever
+# fails from here on, cleanup puts the car's own files back.
+EARLY=0 EARLY_AAPA=0 EARLY_BDS=0
+EARLY_DIR="$WAA_ROOT/tmp/waa-early"
+early_get() { sed -n "s/^$1=\([a-z0-9-]*\)\$/\1/p" "$EARLY_DIR/state" 2>/dev/null | tail -n 1; }
+early_adopt() {
+    [ "$RESIDENT" = 1 ] && [ "${WAA_EARLY:-0}" = 1 ] && [ -s "$EARLY_DIR/state" ] || return 0
+    EARLY=1
+    MADE_AAWL=1
+    STOCK_INO=$(early_get stock_ino)
+    RED_PID=$(early_get red)
+    MON_PID=$(early_get mon)
+    if [ "$(early_get aapa)" = in-place ]; then EARLY_AAPA=1 SHIM_MOUNTED=1 AAPA_RESTARTED=1; fi
+    if [ "$(early_get bds)" = in-place ]; then EARLY_BDS=1 BDS_MOUNTED=1 BDS_RESTARTED=1
+    else
+        # Too late for BDS: the session starts its own listener.
+        kill $MON_PID $RED_PID 2>/dev/null
+        MON_PID= RED_PID=
+    fi
+}
+# Nothing is restarted, so there is no need to wait for the rest of Mazda's
+# start. 1.6.5: the driver goes in once Mazda's firewall is up (32 s); its rules
+# would remove ours. Without that, Mazda's own Wi-Fi (43 s) comes first: our
+# driver needs its modules, and wlan0 must be taken before the dongle is named.
+early_wait() {
+    local now
+    # 1.6.2: the service manager deletes a ready flag once it has seen it, so its
+    # own event is asked. From FAST_MIN on the rule of a normal start is enough.
+    while :; do
+        now=$(up_now)
+        if [ "$UW_PRE" = 0 ] && sm_event start_network STARTED 0; then usbwifi_pre; fi
+        if [ "$UW_PRE" = 1 ] && [ -z "$UW_SEEN" ] && usbwifi_iface >/dev/null; then
+            UW_SEEN=$(up_now)
+        fi
+        if services_up; then
+            [ "$UW_PRE" != 1 ] || break
+            [ "$now" -lt "$FAST_MIN" ] || break
+            sm_event start_wifi STARTED 0 && [ -e "$WAA_ROOT/sys/class/net/$IF" ] && break
+        fi
+        [ "$now" -lt "$UPTIME_MIN" ] || return 1
+        sleep 1
+    done
+    renice -n -10 -p $$ >/dev/null 2>&1 || busybox renice -n -10 -p $$ >/dev/null 2>&1
+    return 0
+}
+# What early.sh reported is checked against the running services. Anything that
+# does not fit goes the restart way; its files are then mounted again there.
+early_check() {
+    if [ "$EARLY_AAPA" = 1 ]; then
+        if [ "$(mapped_ino "$AAPA_PID")" = "$(inode_of "$SHIM")" ] && [ "$(sha256_of "$SHIM")" = "$SHIM_SHA256" ] &&
+            [ "$(sha256_of "$REAL")" = "$LIB_SHA256" ]; then :
+        else
+            umount -l "$LIB" >/dev/null 2>&1
+            EARLY_AAPA=0 SHIM_MOUNTED=0
+        fi
+    fi
+    kv early_aapa "$EARLY_AAPA"
+    kv early_bds "$EARLY_BDS"
+}
+# BDS copies the settings it was started with to /tmp.
+early_check_bds() {
+    [ "$EARLY_BDS" = 1 ] || return 0
+    [ "$(sha256_of "$TARGET")" = "$TEST_SHA256" ] && bds_same "$BDS_PID" "$TEST_SHA256" && kill -0 "$MON_PID" 2>/dev/null && return 0
+    kv early_bds_check restart
+    umount "$TARGET" >/dev/null 2>&1 || umount -l "$TARGET" >/dev/null 2>&1
+    EARLY_BDS=0 BDS_MOUNTED=0 BDS_RESTARTED=0
+    kill "$MON_PID" "$RED_PID" 2>/dev/null
+    MON_PID= RED_PID=
+}
+# The kit for the next early start: exactly the files this session ran on.
+kit_save() {
+    local n="$RESIDENT_DIR/kit.new" f
+    [ "$RESIDENT" = 1 ] && [ ! -e "$RESIDENT_DIR/kit" ] && [ ! -e "$RESIDENT_DIR/no-early" ] && [ -f "$USB/early.sh" ] || return 0
+    rm -rf "$n"
+    ( umask 077; mkdir "$n" ) || return 0
+    for f in libaap_interface.real.so libaap_interface.so attributes.xml attributes_ucp.xml touch touch-driving; do
+        [ ! -f "$AAWL/$f" ] || cp -p "$AAWL/$f" "$n/$f" || { rm -rf "$n"; return 0; }
+    done
+    # Bind mounts hide the car's own settings: rebuild them from ours.
+    sed '/<serialPort id="15" name="AA" /d' "$TARGET" > "$n/bds.stock.xml" && cat "$TARGET" > "$n/BdsConfiguration.xml" &&
+        [ "$(sha256_of "$n/bds.stock.xml")" = "$BDS_SHA256" ] && [ "$(sha256_of "$n/libaap_interface.so")" = "$SHIM_SHA256" ] &&
+        [ "$(sha256_of "$n/libaap_interface.real.so")" = "$LIB_SHA256" ] &&
+        ( cd "$n" && for f in *; do printf '%s  %s\n' "$(sha256_of "$f")" "$f"; done > "../kit.sum" && mv ../kit.sum KIT.SHA256 ) &&
+        sync && mv "$n" "$RESIDENT_DIR/kit" && sync && { kv kit saved; return 0; }
+    rm -rf "$n" "$RESIDENT_DIR/kit.sum"
+    kv kit failed
+}
 # 1.1.0: from the stick, a USB Wi-Fi run only stages itself in /tmp (or saves
 # a finished one) and exits before any trap, lock or result folder.
 if [ "$USBWIFI" = 1 ] && [ "$UW_STAGED" != 1 ] && [ "$UW_FLOW" = 1 ]; then
@@ -4363,6 +4582,7 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+early_adopt
 [ -d "$WAA_ROOT/jci" ] || fail no-cmu "This stick must run on a Mazda CMU."
 verify_payload || fail payload-integrity "USB integrity check failed.\nExtract a fresh copy of the ZIP to the stick."
 FW=$(firmware) || FW=unknown
@@ -4396,18 +4616,25 @@ while [ -e "$USB/WAA-STEP5C-RUN$n" ]; do n=$((n + 1)); done
 OUT="$USB/WAA-STEP5C-RUN$n"
 mkdir "$OUT" || fail output-create "Cannot write results to this USB."
 kv step5c_version "$WAA_STEP5C_VERSION"
+[ "$SETTINGS_ON" = 0 ] || kv video_fps "$SET_FPS"
 kv firmware "$FW"
+[ "$EARLY" = 0 ] || kv early "$(grep -Ev '^(mon|red|stock_ino)=' "$EARLY_DIR/state" | tr '\n' ',' | sed 's/,$//')"
 if [ "$USBWIFI" = 1 ]; then kv usb_wifi on; [ "$UW_STAGED" = 1 ] && kv usb_wifi_staged yes; fi
 
 is_wcp && { kv board WCP; fail wcp-board "Wireless-CarPlay board detected; this test is UCP-only."; }
 kv board UCP
-[ "$(sha256_of "$LIB")" = "$LIB_SHA256" ] &&
-    [ "$(sha256_of "$WAA_ROOT/jci/aapa/blmjciaapa.so")" = "$AAPA_SHA256" ] &&
-    [ "$(sha256_of "$WAA_ROOT/usr/bin/aap_service")" = "$SVC_SHA256" ] ||
-    fail nonstock-aa "Android Auto files are not the verified 324A versions."
-kv aa_files stock
-[ "$(sha256_of "$TARGET")" = "$BDS_SHA256" ] ||
-    fail nonstock-config "Stock BDS configuration is not present."
+stock_files() {
+    # A missing file leaves its hash out, so nothing after it matches either.
+    # shellcheck disable=SC2046
+    # Early start: ours are mounted; the stock library is its checked copy.
+    set -- $(sha256_list "$([ "$SHIM_MOUNTED" = 1 ] && echo "$REAL" || echo "$LIB")" "$WAA_ROOT/jci/aapa/blmjciaapa.so" "$WAA_ROOT/usr/bin/aap_service" "$TARGET")
+    [ "${1:-}:${2:-}:${3:-}" = "$LIB_SHA256:$AAPA_SHA256:$SVC_SHA256" ] ||
+        fail nonstock-aa "Android Auto files are not the verified 324A versions."
+    kv aa_files stock
+    [ "$BDS_MOUNTED" = 1 ] || [ "${4:-}" = "$BDS_SHA256" ] ||
+        fail nonstock-config "Stock BDS configuration is not present."
+}
+stock_files
 verify_layout || fail unsupported-layout "BDS binaries do not match the verified 324A layout."
 # Before the wlan check: on an early boot the interface may simply not be
 # enumerated yet (car run 4 failed no-wlan 38 s after boot), and the boot
@@ -4415,13 +4642,13 @@ verify_layout || fail unsupported-layout "BDS binaries do not match the verified
 # RUN97 stopped after aa_files with no mark: these place a power-off
 # before, during or after the boot gate.
 mark boot-wait-start
-wait_boot || fail boot-wait "Start-up has not finished.\nTry again in a few minutes."
+{ [ "$EARLY" = 1 ] && early_wait; } || wait_boot || fail boot-wait "Start-up has not finished.\nTry again in a few minutes."
 mark boot-ready
-[ -e "$WAA_ROOT/sys/class/net/$IF" ] || fail no-wlan "No wlan0 is available."
+[ "$UW_PRE" = 1 ] || [ -e "$WAA_ROOT/sys/class/net/$IF" ] || fail no-wlan "No wlan0 is available."
 first_pid hostapd >/dev/null && fail hostapd-running "hostapd is already running."
-grep -q ' /usr/lib/libaap_interface\.so ' "$WAA_ROOT/proc/mounts" 2>/dev/null &&
+[ "$SHIM_MOUNTED" = 0 ] && grep -q ' /usr/lib/libaap_interface\.so ' "$WAA_ROOT/proc/mounts" 2>/dev/null &&
     fail already-mounted "libaap_interface.so is already mounted over.\nReboot before trying again."
-[ -e "$AAWL" ] && fail stale-workspace "A previous step-5c workspace exists.\nReboot before trying again."
+[ "$EARLY" = 0 ] && [ -e "$AAWL" ] && fail stale-workspace "A previous step-5c workspace exists.\nReboot before trying again."
 ensure_credentials || fail credentials "Could not prepare the Wi-Fi credentials."
 ensure_sshkey || fail ssh-key "WAA-SSH.pub is not a valid single-line SSH public key."
 
@@ -4430,9 +4657,13 @@ SVC_PID=$(proc_pid aap_service) || fail aap-service-not-running "aap_service is 
 BDS_PID=$(first_pid bds) || fail bds-unavailable "BDS is not ready."
 on_bus com.jci.aapa || fail aapa-not-on-bus "jciAAPA is not on the service bus."
 on_bus com.jci.bds || fail bds-not-on-bus "BDS is not on the service bus."
-STOCK_INO=$(inode_of "$LIB")
-[ -n "$STOCK_INO" ] && [ "$(mapped_ino "$AAPA_PID")" = "$STOCK_INO" ] ||
-    fail maps-check "Cannot confirm which library jciAAPA has loaded."
+[ "$EARLY" = 0 ] || early_check
+if [ "$EARLY_AAPA" = 0 ]; then
+    STOCK_INO=$(inode_of "$LIB")
+    # After an early start that came too late the service may run on either file.
+    [ -n "$STOCK_INO" ] && { [ "$EARLY" = 1 ] || [ "$(mapped_ino "$AAPA_PID")" = "$STOCK_INO" ]; } ||
+        fail maps-check "Cannot confirm which library jciAAPA has loaded."
+fi
 kv maps_check ok
 if [ "$(uid_of "$AAPA_PID")" = 0 ]; then kv aapa_root yes; else kv aapa_root no; fi
 
@@ -4444,23 +4675,27 @@ shim_up() {
     # secrets (stock library bytes, the shim, and integer-only status lines).
     # wireless.conf is mode 0600 instead: it holds the AP credentials, and
     # jciAAPA runs as root so it can read it.
-    ( umask 022 && mkdir "$AAWL" ) || fail workspace "Could not create $AAWL_PATH."
-    MADE_AAWL=1
-    cp "$LIB" "$REAL" && chmod 0644 "$REAL" && [ "$(sha256_of "$REAL")" = "$LIB_SHA256" ] ||
-        fail copy "Could not make the stock library copy."
-    cp "$USB/aawl-shim.so" "$SHIM" && chmod 0644 "$SHIM" && [ "$(sha256_of "$SHIM")" = "$SHIM_SHA256" ] ||
-        fail copy "Could not copy the shim library."
-    : > "$STATUS" && chmod 0666 "$STATUS" || fail copy "Could not create the shim status file."
+    # Early start: the files are there, and a running jciAAPA may have them
+    # mapped, so they are checked but never written again.
+    if [ "$EARLY" = 0 ]; then
+        ( umask 022 && mkdir "$AAWL" ) || fail workspace "Could not create $AAWL_PATH."
+        MADE_AAWL=1
+        cp "$LIB" "$REAL" && chmod 0644 "$REAL"
+        cp "$USB/aawl-shim.so" "$SHIM" && chmod 0644 "$SHIM"
+    fi
+    [ "$(sha256_of "$REAL")" = "$LIB_SHA256" ] || fail copy "Could not make the stock library copy."
+    [ "$(sha256_of "$SHIM")" = "$SHIM_SHA256" ] || fail copy "Could not copy the shim library."
+    [ "$EARLY_AAPA" = 1 ] || { : > "$STATUS" && chmod 0666 "$STATUS"; } || fail copy "Could not create the shim status file."
     if [ "$1" = wired ]; then
         # Observe mode: the flag's presence is all the shim reads.
         printf 'observe\n' > "$OBSERVE" && chmod 0644 "$OBSERVE" ||
             fail config-write "Could not write the shim observe flag."
     else
         ( umask 077
-          printf 'ssid=%s\npsk=%s\nbssid=%s\nif=%s\nip=%s\nchannel=%s\n' "$SSID" "$PSK" "$BSSID" "$IF" "$AP_IP" "$CH" > "$WCONF" ) ||
+          printf 'ssid=%s\npsk=%s\nbssid=%s\nif=%s\nip=%s\nchannel=%s\n' "$SSID" "$PSK" "$BSSID" "$IF" "$AP_IP" "$CH" > "$WCONF.new" ) && mv "$WCONF.new" "$WCONF" ||
             fail config-write "Could not write the shim wireless configuration."
         [ -r "$WCONF" ] || fail config-write "Could not write the shim wireless configuration."
-        fps_prepare
+        [ "$EARLY_AAPA" = 1 ] || fps_prepare
         # WAA-AA-TOUCH (off by default): the shim declares a touch screen and
         # forwards touches while parked (touch.h). WAA-AA-TOUCH-DRIVING does
         # so in motion too; touch_lockout_lift then lets the panel through.
@@ -4482,6 +4717,19 @@ shim_up() {
     [ -n "$SHIM_INO" ] && [ -n "$REAL_INO" ] && [ "$SHIM_INO" != "$STOCK_INO" ] ||
         fail copy "Library copies are not distinguishable from the stock file."
     mark copy-ready
+    if [ "$EARLY_AAPA" = 1 ]; then
+        # Started once, on our library; it sees the network details within a second.
+        AA_FPS=default AA_MEDIA=pcm
+        if [ -f "$AAWL/attributes.xml" ]; then kv fps30_early on; else kv fps30_early off; fi
+        NEW_PID=$AAPA_PID
+        [ "$(mapped_real_ino "$NEW_PID")" = "$REAL_INO" ] && real_loaded=yes || real_loaded=no
+        shim_loaded=yes
+        kv restart1 not-needed
+        kv shim_loaded "$shim_loaded"
+        kv real_loaded "$real_loaded"
+        mark early-aapa-ready
+        return 0
+    fi
     attr_mount || kv attr_mount_note "continuing with stock attributes"
     popup "Restarting Android Auto.\nPlease wait..."
     mount -o bind "$SHIM" "$LIB" || fail bind-failed "Temporary library bind mount failed."
@@ -4673,6 +4921,141 @@ if [ "$USBWIFI" = 1 ]; then
 fi
 [ "$MODE" = eth-ssh ] && run_eth_hold
 [ "$MODE" = wired ] && run_wired
+# --- BDS service 15 + handshake responder (step-4 service, no TCP listener:
+# aap_service owns TCP 5288 once the shim passes it the Wi-Fi info) ---
+bds_begin() {
+    mkfifo "$WORK/dbus.fifo" || fail monitor-start "Could not start the private BDS monitor."
+    : > "$WORK/pty.events"
+    awk -f "$USB/pty-watch.awk" < "$WORK/dbus.fifo" > "$WORK/pty.events" 2>/dev/null &
+    RED_PID=$!
+    dbus-monitor --address "$SERVICE_BUS" \
+        "type='signal',sender='com.jci.bds',path='/com/jci/bds',interface='com.jci.bds',member='SignalConnected_cb'" \
+        > "$WORK/dbus.fifo" 2>/dev/null &
+    MON_PID=$!
+    sleep 1
+    kill -0 "$MON_PID" 2>/dev/null && kill -0 "$RED_PID" 2>/dev/null ||
+        fail monitor-start "Could not start the private BDS monitor."
+    # RUN89's last saved mark was restart1-ready: flushed marks bracket each
+    # step up to bds-ready so a repeat crash is placed within this stage.
+    mark bds-monitor-ready
+    BEFORE_BDS=$(first_pid bds)
+    [ -n "$BEFORE_BDS" ] && on_bus com.jci.bds || fail bds-unavailable "BDS is not ready."
+    mount -o bind "$CONFIG" "$TARGET" || fail bind-failed "Temporary BDS bind mount failed."
+    BDS_MOUNTED=1
+    mark bds-bind-mounted
+    BDS_RESTARTED=1
+    BDS_AT=$(up_now)
+    mark bds-restart-sent
+    if ! restart_bds; then
+        capture_shim_state
+        fail restart-command "BDS restart command failed."
+    fi
+    mark bds-restart-returned
+    if [ "$FAST" = 1 ] && [ ! -e "$RESIDENT_DIR/no-bca-kick" ] && grep -q ',jciBCA,' "$SM_EVENTS" 2>/dev/null; then
+        bca_kick "$BDS_AT" </dev/null >/dev/null 2>&1 &
+        BCA_KICK=$!
+    fi
+}
+# 1.5.2: jciBCA needs about 16 s to notice that BDS was replaced; then it exits
+# and Mazda starts it again. Asking for that restart as soon as the service
+# manager reports BDS STARTED keeps Mazda's own order (BDS, then jciBCA) and
+# saves the wait. If it has gone by itself already, nothing is sent. Both at the
+# same moment leave one jciBCA (33 of 33 with the real service manager, bench).
+# In the background, but jciAAPA is not touched before this has ended.
+BCA_KICK=
+BCA_KICK_SECS=${WAA_BCA_KICK_SECS:-15}
+bca_kick() {
+    local n=0 r
+    until sm_event bds STARTED "$1"; do
+        [ "$n" -lt "$SM_WAIT" ] || { echo no-bds > "$WORK/bca-kick"; return 0; }
+        sleep 1
+        n=$((n + 1))
+    done
+    if sm_event jciBCA STOPPED "$1"; then r=own
+    else
+        r=ok
+        echo sent > "$WORK/bca-kick"
+        LD_LIBRARY_PATH="$WAA_ROOT/jci/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+            timeout -s KILL -t "$BCA_KICK_SECS" "$WAA_ROOT/jci/sm/smctl" -r -n jciBCA
+    fi
+    # Whoever restarted it: jciAAPA has to wait until it is back.
+    n=0
+    until bca_back "$1"; do
+        [ "$n" -lt "$BCA_KICK_SECS" ] || { echo late > "$WORK/bca-kick"; return 0; }
+        sleep 1
+        n=$((n + 1))
+    done
+    echo "$r" > "$WORK/bca-kick"
+}
+bca_kick_done() {
+    [ -n "${BCA_KICK:-}" ] || return 0
+    wait "$BCA_KICK" 2>/dev/null
+    BCA_KICK=
+    kv bca_kick "$(cat "$WORK/bca-kick" 2>/dev/null)"
+    mark bca-kick-done
+}
+# If the fresh jciBCA exits once more, the early restart does not help in this
+# car: the next starts wait for Mazda's own restart again, as before 1.5.2.
+bca_kick_check() {
+    [ -n "$WORK" ] && [ -s "$WORK/bca-kick" ] && [ "$(cat "$WORK/bca-kick")" != own ] && [ -n "${BDS_AT:-}" ] || return 0
+    local n
+    # Only a stop after it was back counts: a collision can log two for one exit.
+    n=$(awk -F, -v t="$BDS_AT" '$2 != "jciBCA" || $NF + 0 < t + 0 || $NF + 0 > t + 60 { next }
+        $3 == "SM_SVC_CMD_STARTED" { s = 1 } $3 == "SM_SVC_CMD_STOPPED" && s { n++ } END { print n + 0 }' "$SM_EVENTS" 2>/dev/null)
+    kv bca_left_again "$(cap999 "${n:-0}")"
+    [ "${n:-0}" = 0 ] || : > "$RESIDENT_DIR/no-bca-kick"
+}
+# 1.5.0, installed: BDS goes first, because jciBCA needs about 20 s after it and
+# jciAAPA can be restarted meanwhile. Not both at once: smctl returns before BDS
+# is up, and a restart sent while a service was still starting has hung (5b run
+# 4). So jciAAPA waits for the service manager's STARTED event, SM_WAIT seconds
+# after the restart at the latest, and for BDS itself.
+SM_WAIT=${WAA_SM_WAIT:-20}
+bds_first() {
+    [ "$BDS_RESTARTED" = 1 ] || bds_begin
+    BDS_NEW=$(wait_bds_new "$BEFORE_BDS" "$TEST_SHA256") ||
+        fail bds-not-ready "Temporary BDS service did not come back."
+    BDS_SEEN=$(up_now)
+    if grep -q ',bds,' "$SM_EVENTS" 2>/dev/null; then
+        until sm_event bds STARTED "$BDS_AT"; do
+            if [ $(($(up_now) - BDS_AT)) -ge "$SM_WAIT" ]; then kv bds_started timeout; break; fi
+            sleep 1
+        done
+    fi
+    mark bds-back
+    bca_kick_done
+}
+# The second half: BDS has now been watched for STABLE_SECS as before.
+bds_first_done() {
+    local left=$((BDS_SEEN + STABLE_SECS - $(up_now)))
+    [ "$left" -le 0 ] || sleep "$left"
+    bds_same "$BDS_NEW" "$TEST_SHA256" ||
+        fail bds-not-ready "Temporary BDS service did not become stable."
+}
+
+# The same line for every car and dongle: made before the dongle is set up.
+WORK=$(mktemp -d "$WAA_ROOT/tmp/waa-step5c.XXXXXX") ||
+    fail temp-directory "Could not create the runtime workspace."
+MADE_WORK=1
+( umask 077; { if [ "$BDS_MOUNTED" = 1 ]; then sed '/<serialPort id="15" name="AA" /d' "$TARGET"; else cat "$TARGET"; fi; } | awk '/<\/serviceConfiguration>/ && !done {
+    print "       <serialPort id=\"15\" name=\"AA\" noOfInstances=\"1\" critical=\"false\" enabled=\"true\" uuidServer=\"4DE17A0052CB11E6BDF40800200C9A66\" writeDelay=\"3\"/>"
+    done=1
+} { print } END { if (!done) exit 1 }' > "$WORK/BdsConfiguration.xml" ) ||
+    fail config-generation "Could not generate the runtime BDS configuration."
+CONFIG="$WORK/BdsConfiguration.xml"
+TEST_SHA256=$(sha256_of "$CONFIG")
+[ -n "$TEST_SHA256" ] && [ "$TEST_SHA256" != "$BDS_SHA256" ] ||
+    fail config-generation "Runtime BDS configuration digest invalid."
+early_check_bds
+if [ "$EARLY_BDS" = 1 ]; then
+    BDS_NEW=$BDS_PID BEFORE_BDS=$BDS_PID BDS_AT=0
+    # 1.6.6: watched since Mazda started it, not since this script looked.
+    BDS_SEEN=$(proc_since "$BDS_PID")
+    kv early_bds_since "$BDS_SEEN"
+    # The calls of the phone since BDS started; the monitor keeps adding to it.
+    ln "$EARLY_DIR/pty.events" "$WORK/pty.events" 2>/dev/null || ln -s "$EARLY_DIR/pty.events" "$WORK/pty.events" ||
+        fail monitor-start "Could not take over the private BDS monitor."
+fi
 [ "$USBWIFI" = 1 ] && usbwifi_up
 channel_override
 edca_override
@@ -4681,9 +5064,6 @@ cca_override
 fw_override
 
 # --- Access point (tested step-3 recipe; aap_service owns TCP 5288) ---
-WORK=$(mktemp -d "$WAA_ROOT/tmp/waa-step5c.XXXXXX") ||
-    fail temp-directory "Could not create the runtime workspace."
-MADE_WORK=1
 SSID=$(sed -n 's/^ssid=//p' "$CRED" | head -n 1 | tr -d '\r')
 PSK=$(sed -n 's/^psk=//p' "$CRED" | head -n 1 | tr -d '\r')
 BSSID=$(cat "$WAA_ROOT/sys/class/net/$IF/address" 2>/dev/null)
@@ -4695,15 +5075,7 @@ umask 077
 printf 'ssid=%s\nkey=%s\nbssid=%s\n' "$SSID" "$PSK" "$BSSID" > "$WORK/responder.conf" ||
     fail config-write "Could not prepare responder input."
 
-awk '/<\/serviceConfiguration>/ && !done {
-    print "       <serialPort id=\"15\" name=\"AA\" noOfInstances=\"1\" critical=\"false\" enabled=\"true\" uuidServer=\"4DE17A0052CB11E6BDF40800200C9A66\" writeDelay=\"3\"/>"
-    done=1
-} { print } END { if (!done) exit 1 }' "$TARGET" > "$WORK/BdsConfiguration.xml" ||
-    fail config-generation "Could not generate the runtime BDS configuration."
-CONFIG="$WORK/BdsConfiguration.xml"
-TEST_SHA256=$(sha256_of "$CONFIG")
-[ -n "$TEST_SHA256" ] && [ "$TEST_SHA256" != "$BDS_SHA256" ] ||
-    fail config-generation "Runtime BDS configuration digest invalid."
+bds_early
 
 popup "Starting the car's Wi-Fi network.\nBluetooth comes next. Please wait..."
 if first_pid wpa_supplicant >/dev/null; then
@@ -4751,9 +5123,11 @@ fi
 } > "$WORK/hostapd.conf"
 hostapd -d -t "$WORK/hostapd.conf" >> "$WORK/hostapd.log" 2>&1 &
 HOSTAPD_PID=$!
+mark hostapd-start
 i=0
 while [ "$i" -lt "$READY_SECS" ]; do
     kill -0 "$HOSTAPD_PID" 2>/dev/null || break
+    bds_early
     timeout -s KILL -t 5 hostapd_cli -p "$WORK/hostapd.ctrl" status 2>/dev/null |
         grep -q '^state=ENABLED' && break
     sleep 1
@@ -4792,6 +5166,7 @@ if ! timeout -s KILL -t 5 hostapd_cli -p "$WORK/hostapd.ctrl" status 2>/dev/null
     [ "$USBWIFI" = 1 ] && hostapd_reasons > "$OUT/hostapd-fail.txt"
     fail hostapd-bss "The Wi-Fi AP did not start."
 fi
+mark hostapd-enabled
 kv ap_bss enabled
 kv ap_mode n
 [ "$USBWIFI" = 1 ] && kv ap_channel "$CH"
@@ -4857,6 +5232,14 @@ dscp_up
 mark ap-ready
 
 join_start
+if [ "$EARLY_BDS" = 1 ]; then
+    kv restart_order "$([ "$EARLY_AAPA" = 1 ] && echo none || echo aapa-only)"
+    [ "$EARLY_AAPA" = 1 ] || services_settled
+elif [ "$FAST" = 1 ]; then
+    [ "$BDS_RESTARTED" = 1 ] || services_settled
+    kv restart_order bds-first
+    bds_first
+fi
 audio_diag_start
 # Firmware counters before any phone can join; arms the drop pass.
 fw_stats_snap pre
@@ -4864,7 +5247,6 @@ kv fw_stats_pre "$FWSTAT_ST"
 : > "$WORK/fwstat-armed"
 cca_set
 [ "$MODE" = throughput ] && run_throughput
-services_settled
 aap_timeouts_apply
 shim_up wireless
 # After shim_up: its attr_mount sets AA_MEDIA. aap_service keeps its PID
@@ -4872,39 +5254,13 @@ shim_up wireless
 # responder below.
 aac_hook_apply
 voice_tail_apply
-
-# --- BDS service 15 + handshake responder (step-4 service, no TCP listener:
-# aap_service owns TCP 5288 once the shim passes it the Wi-Fi info) ---
-mkfifo "$WORK/dbus.fifo" || fail monitor-start "Could not start the private BDS monitor."
-: > "$WORK/pty.events"
-awk -f "$USB/pty-watch.awk" < "$WORK/dbus.fifo" > "$WORK/pty.events" 2>/dev/null &
-RED_PID=$!
-dbus-monitor --address "$SERVICE_BUS" \
-    "type='signal',sender='com.jci.bds',path='/com/jci/bds',interface='com.jci.bds',member='SignalConnected_cb'" \
-    > "$WORK/dbus.fifo" 2>/dev/null &
-MON_PID=$!
-sleep 1
-kill -0 "$MON_PID" 2>/dev/null && kill -0 "$RED_PID" 2>/dev/null ||
-    fail monitor-start "Could not start the private BDS monitor."
-# RUN89's last saved mark was restart1-ready: flushed marks bracket each
-# step up to bds-ready so a repeat crash is placed within this stage.
-mark bds-monitor-ready
-
-BEFORE_BDS=$(first_pid bds)
-[ -n "$BEFORE_BDS" ] && on_bus com.jci.bds || fail bds-unavailable "BDS is not ready."
-mount -o bind "$CONFIG" "$TARGET" || fail bind-failed "Temporary BDS bind mount failed."
-BDS_MOUNTED=1
-mark bds-bind-mounted
-BDS_RESTARTED=1
-BDS_AT=$(up_now)
-mark bds-restart-sent
-if ! restart_bds; then
-    capture_shim_state
-    fail restart-command "BDS restart command failed."
+if [ "$FAST" = 1 ]; then
+    bds_first_done
+else
+    bds_begin
+    wait_bds_ready "$BEFORE_BDS" "$TEST_SHA256" ||
+        fail bds-not-ready "Temporary BDS service did not become stable."
 fi
-mark bds-restart-returned
-wait_bds_ready "$BEFORE_BDS" "$TEST_SHA256" ||
-    fail bds-not-ready "Temporary BDS service did not become stable."
 mark bds-ready
 aapa_still_up || {
     kv restart1 not-stable
@@ -4913,7 +5269,10 @@ aapa_still_up || {
 }
 video_unlock_start
 session_watch_start
+# Early start: jciBCA came up once, together with BDS; no settling needed.
+[ "$EARLY_BDS" = 0 ] || BCA_SETTLE=0
 bca_wait "$BDS_AT"
+NUDGE_FROM=$(up_now)
 # 1.1.2: name the band, so a silent 5 GHz fallback is visible in the car.
 case "$CH" in ??[0-9]|3[6-9]|4[0-9]) AP_BAND_TEXT="5 GHz" ;; *) AP_BAND_TEXT="2.4 GHz" ;; esac
 popup "Ready for your phone ($AP_BAND_TEXT Wi-Fi).\nKeep phone Bluetooth and Wi-Fi ON..."
@@ -4995,6 +5354,50 @@ resident_idle() {
         sleep 1
     done
 }
+# 1.6.0: the phone may have called before the network was up and hung up since.
+# It calls again every 12 to 13 s; a newer call replaces one that got nowhere.
+newest_call() {
+    while kill -0 "$RESP_PID" 2>/dev/null; do
+        if [ "$(wc -l < "$WORK/pty.events")" -ge "$event" ] && ! grep -q '^status=info_response_sent$' "$WORK/responder.status"; then
+            kill "$RESP_PID" 2>/dev/null
+            mark call-replaced
+            return 0
+        fi
+        usleep 300000
+    done
+}
+# The phone has called but takes no answer (it may have given up while it had to
+# wait): restart BDS once, as every start did before 1.6.0, so that it connects
+# anew. boot.sh counts such starts and gives up on the early way after two.
+# Only while the car is starting: later it could cut off a call or the music.
+NUDGED=0
+NUDGE_SECS=${WAA_NUDGE_SECS:-25} NUDGE_END=90
+early_nudge() {
+    local n
+    [ "$EARLY_BDS" = 1 ] && [ "$NUDGED" = 0 ] && [ "$info_responses" = 0 ] && [ "$attempts" -gt 0 ] || return 0
+    n=$(($(up_now) - NUDGE_FROM))
+    [ "$n" -le "$NUDGE_END" ] || { NUDGED=late; return 0; }
+    [ "$n" -ge "$NUDGE_SECS" ] && sm_running || return 0
+    NUDGED=1
+    mark early-nudge
+    : > "$RESIDENT_DIR/early-bad"
+    n=$(wc -l < "$WORK/pty.events")
+    BDS_AT=$(up_now)
+    restart_bds || fail restart-command "BDS restart command failed."
+    if [ ! -e "$RESIDENT_DIR/no-bca-kick" ] && grep -q ',jciBCA,' "$SM_EVENTS" 2>/dev/null; then
+        bca_kick "$BDS_AT" </dev/null >/dev/null 2>&1 &
+        BCA_KICK=$!
+    fi
+    BDS_NEW=$(wait_bds_new "$BDS_NEW" "$TEST_SHA256") ||
+        fail bds-not-ready "Temporary BDS service did not come back."
+    bca_kick_done
+    BCA_SETTLE=${WAA_BCA_SETTLE:-2}
+    bca_wait "$BDS_AT"
+    # Only a call from after the restart counts.
+    event=$(wc -l < "$WORK/pty.events")
+    [ "$event" -gt "$n" ] || event=$((n + 1))
+    deadline=$(($(date +%s) + WATCH_SECS))
+}
 while [ "$RESIDENT" = 1 ] || [ "$(date +%s)" -lt "$deadline" ]; do
     [ "$(proc_pid "$AAPA")" = "$NEW_PID" ] || stable=no
     [ "$RESIDENT" = 0 ] || resident_idle || break
@@ -5007,6 +5410,7 @@ while [ "$RESIDENT" = 1 ] || [ "$(date +%s)" -lt "$deadline" ]; do
         timeout -s KILL -t "$RESP_SECS" "$USB/waa-handshake" "$WAA_ROOT$PTY" \
             "$WORK/responder.conf" > "$WORK/responder.status" 2>/dev/null &
         RESP_PID=$!
+        [ "$EARLY" = 0 ] || newest_call
         wait "$RESP_PID" 2>/dev/null
         RESP_PID=
         n=$(grep -c '^status=start_sent$' "$WORK/responder.status"); start_sent=$((start_sent + n))
@@ -5053,6 +5457,7 @@ while [ "$RESIDENT" = 1 ] || [ "$(date +%s)" -lt "$deadline" ]; do
         lease_first=$(($(date +%s) - watch_start))
     fi
     dhcp_watchdog
+    early_nudge
     sta_kick_check
     hapd_mon_ensure
     update_info=$(status_value update_info '-\{0,1\}[0-9][0-9]*\|no-ap' | tail -n 1)
@@ -5260,6 +5665,8 @@ kv drop_reason "$(drop_reason)"
 kv vsink "$(vsink_last)"
 kv vsink_setup "$(status_value vsink_setup 'called\|stock\|skipped' | tail -n 1)"
 kv vprojection_replay "$(status_value vprojection_replay 'called\|skipped' | tail -n 1)"
+kv picture "$(status_value picture 'ok\|missing\|again\|failed\|hidden' | tail -n 12 | tr '\n' ',' | sed 's/,$//')"
+kv front_again "$(status_value front_again 'called\|reverse' | tail -n 1)"
 kv vsink_samples "$(vsink_samples)"
 kv vsink_trail "$(vsink_trail)"
 kv conn_trail "$(conn_trail)"

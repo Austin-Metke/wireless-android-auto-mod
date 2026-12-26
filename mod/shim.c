@@ -115,6 +115,12 @@ long times(void *);
  * with several reconnects passes; stick.sh's hold reads this instead. */
 #define STATE_PATH "/tmp/waa-aawl/state"
 #define OBSERVE_PATH "/tmp/waa-aawl/observe"
+/* 1.6.0: put there by early.sh. jciAAPA then starts on this library before the
+ * dongle's network exists; see WAA_WAITING. */
+#define EARLY_PATH "/tmp/waa-aawl/early"
+/* 1.6.1: requests to the session script, which removes them. */
+#define UNLOCK_PATH "/tmp/waa-aawl/unlock-now"
+#define PIC_FAILED_PATH "/tmp/waa-aawl/picture-failed"
 /* 1.0.58f: aap_create_session's first argument is the attributes XML path
  * jciAAPA picked in RaceAap::Init (/etc/aap_system_attributes[_UCP].xml).
  * When stick.sh staged an edited copy of that same file name in ATTR_DIR, the
@@ -128,7 +134,7 @@ long times(void *);
 #define TOUCH_DRIVING_PATH "/tmp/waa-aawl/touch-driving"
 #define ATTR_TOUCH_PATH "/tmp/waa-aawl/attributes_touch.xml"
 #define TOUCH_DEV_PATH "/dev/input/filtered-touchscreen0"
-#define SHIM_VERSION "1.4.3"
+#define SHIM_VERSION "1.6.6"
 #define CREATE_LOG_LIMIT 8
 #define CERT_LOG_LIMIT 8
 /* Package build date as UTC seconds (build.mjs stamps this from
@@ -417,7 +423,10 @@ static volatile int session_logged;
 static volatile int update_logged;
 static volatile int start_logged;
 static volatile int threads_started;
-/* 0 pass-through, 1 wireless, 2 observe; fixed by the first create. */
+/* 0 pass-through, 1 wireless, 2 observe; fixed by the first create.
+ * 1.6.0: 3 = waiting. Every hook passes through as in 0 (they act on 1 only)
+ * until wireless.conf is there; then the watcher thread makes it 1, once. */
+#define WAA_WAITING 3
 static volatile int waa_mode = -1;
 /* Bit per known session state (0, 0x300-0x303), so each is logged once. */
 static volatile unsigned sess_logged_mask;
@@ -708,10 +717,69 @@ void waa_note_stream(void *ctx, unsigned type, unsigned req) {
     status(line);
 }
 
+/* 1.6.1: frames the car's video decoder has finished since power-on, from its
+ * interrupt line; 0 when it cannot be read. Nothing else proves a picture:
+ * on 2026-12-23 jciAAPA said "video on" for minutes while it stood still. */
+#ifndef INTERRUPTS_PATH
+#define INTERRUPTS_PATH "/proc/interrupts"
+#endif
+static unsigned waa_frames(void) {
+    static const char name[] = "VPU_CODEC";
+    char buf[512];
+    unsigned sum = 0, num = 0, hit = 0;
+    int fd = open(INTERRUPTS_PATH, O_RDONLY, 0), n, i, digits = 0, words = 0;
+    if (fd < 0) return 0;
+    while ((n = read(fd, buf, sizeof buf)) > 0) {
+        for (i = 0; i < n; i++) {
+            char c = buf[i];
+            if (c == '\n') {
+                sum = num = hit = 0;
+                digits = words = 0;
+                continue;
+            }
+            hit = c == name[hit] ? hit + 1 : c == name[0];
+            if (hit == sizeof name - 1) {
+                close(fd);
+                return sum ? sum : 1;
+            }
+            /* "44:  count0  count1  GIC  NAME": the numbers before a word. */
+            if (c >= '0' && c <= '9' && !words) {
+                num = num * 10 + (unsigned)(c - '0');
+                digits = 1;
+            } else if (c == ':') num = 0, digits = 0;
+            else if (c == ' ' || c == '\t') {
+                if (digits) sum += num;
+                num = 0;
+                digits = 0;
+            } else words = 1;
+        }
+    }
+    close(fd);
+    return 0;
+}
+
+static volatile unsigned waa_pic_last, waa_pic_rearm;
+/* 1.6.3: the phone started its video before the car had asked for the screen.
+ * After an off/on (car log 2026-12-25, 6:09-6:15) the car's interface then never
+ * opened Android Auto, although frames were decoded: sound, no picture. In the
+ * good reconnect before it (4:16-4:20) the interface went native and back by
+ * itself, and the phone started its video once more. Cleared by that restart. */
+static volatile unsigned waa_pic_early;
+
+static void waa_pic_phone(unsigned event) {
+    if (event == 0x401) waa_pic_early = waa_focus_done_gen != waa_video_gen_get();
+    else if (event == 0x402) waa_pic_early = 0;
+}
+
 void waa_note_projection(void *ctx, unsigned event) {
     char line[64], e[4];
     (void)ctx;
+    if (event == 0x402) {
+        waa_pic_last = waa_frames();
+        waa_pic_rearm = 1;
+    }
     if (event >= 0x401 && event <= 0x404) waa_phone_projection = event;
+    waa_pic_phone(event);
     waa_audio_event("projection", event, 0);
     if (__sync_lock_test_and_set(&waa_projection_noted, 1) == 0)
         status("projection\n");
@@ -1040,6 +1108,17 @@ static void *waa_watcher(void *arg) {
     unsigned served = 0;
     int waited, tries, delay, rc;
     (void)arg;
+    /* Not while a session runs: a wired one that began before the network was
+     * up keeps the stock behaviour to its end. */
+    while (waa_mode == WAA_WAITING) {
+        int last = waa_last_get();
+        if (waa_handle && (last == 0 || last == 0x300) && waa_read_conf()) {
+            __sync_lock_test_and_set(&waa_mode, 1);
+            status("wireless=enabled\n");
+            break;
+        }
+        sleep(1);
+    }
     /* A new session (jciAAPA creating again after a failure) bumps
      * handle_gen, so it gets the Wi-Fi details too instead of running the
      * rest of the test with no listener behind it. */
@@ -1475,6 +1554,7 @@ static void waa_replay_projection_on(unsigned gen) {
     /* Logged before the call, so a call that never returns still shows. */
     waa_audio_event("projection_replay_begin", 0x401, vs);
     ((waa_rfc_fn)waa_sym(base, JCI_RECV_PROJECTION))(vm, 0x401);
+    waa_pic_early = 0;
     status("vprojection_replay=called\n");
     waa_audio_event("projection_replay", 0x401,
         *(volatile unsigned *)((char *)vm + JCI_VM_STATE));
@@ -1526,6 +1606,205 @@ static void waa_regrant_video(void) {
         !waa_video_active(gen) || waa_phone_projection == 0x401) return;
     waa_sfs_forward(&waa_handle, 0xa00, 0x907, waa_regrant_ask ? 0 : 1);
     waa_regrant_ask = 0;
+}
+
+/* 1.5.1: a few seconds after the first picture Mazda's interface tells
+ * jciAAPA to give the screen back (focus native, over D-Bus). Up to 1.4.3 it
+ * returned to Android Auto within a second; with the faster start of 1.5.0 it
+ * did not, and the driver had to select it (car, 2026-12-24: lost 2:08, back
+ * 2:16). So when the screen is lost within FRONT_WINDOW passes (about 1 s each)
+ * of the first focus answer and still is FRONT_WAIT passes later, the same
+ * answer is given again, once per session. Leaving Android Auto later is the
+ * driver's choice and is never undone. Never in reverse: the camera must stay
+ * visible, so then, or when the signal cannot be read, nothing is done. */
+#define FRONT_WINDOW 15
+#define FRONT_WAIT 3
+#ifndef REVERSE_PATH
+#define REVERSE_PATH "/sys/class/gpio/Reverse/value"
+#endif
+static unsigned waa_front_gen, waa_front_age, waa_front_lost, waa_front_state;
+
+static int waa_not_in_reverse(void) {
+    char c = 0;
+    int fd = open(REVERSE_PATH, O_RDONLY, 0), n;
+    if (fd < 0) return 0;
+    n = read(fd, &c, 1);
+    close(fd);
+    return n == 1 && c == '1';
+}
+
+/* 1.6.1: sound but no picture after the car was switched off and on. The car's
+ * player refuses to start while Mazda has it locked; aap_service then keeps the
+ * phone's START to itself, so the interface waits for a picture and the phone
+ * believes it is showing one. Repeating the focus answer changes nothing for
+ * the phone. Taking the screen back and giving it again does: the phone stops
+ * its video and starts it anew (car, 2026-12-24, 7:10 to 7:18). So whenever
+ * Android Auto is to be on the screen and PIC_WAIT passes (about 1 s each)
+ * bring no single frame, the player is unlocked and that is done, at most
+ * PIC_TRIES times. Every start begins with a full frame, so a screen on which
+ * nothing moves is no false alarm. Never in reverse: the camera stays. After
+ * the last try the session script starts the network again, which makes the
+ * phone reconnect. 3 and 4 are jciAAPA's own forced answers, for any state. */
+#define PIC_WAIT 6
+#define PIC_BACK 3
+#define PIC_HIDDEN 4
+#define PIC_TRIES 3
+#define JCI_VP_FORCE_PROJECTION 3u
+#define JCI_VP_FORCE_NATIVE 4u
+static unsigned waa_pic_gen, waa_pic_state, waa_pic_wait, waa_pic_tries, waa_pic_base, waa_pic_logged;
+
+static void waa_ask(const char *path) {
+    int fd = open(path, O_WRONLY | O_CREAT, 0644);
+    if (fd >= 0) close(fd);
+}
+
+static void waa_pic_note(const char *line, unsigned what) {
+    waa_audio_event("picture", what, waa_pic_tries);
+    if (waa_pic_logged < 24) {
+        waa_pic_logged++;
+        status(line);
+    }
+}
+
+static void waa_picture_watch(void) {
+    unsigned gen = waa_video_gen_get(), base, vs, now, wanted;
+    void *cm, *vm;
+    if (waa_mode != 1) return;
+    if (!waa_video_active(gen)) {
+        /* The count before the first picture of the next session. */
+        waa_pic_last = waa_frames();
+        waa_pic_state = 0;
+        return;
+    }
+    if (waa_focus_done_gen != gen) return;
+    if (waa_pic_gen != gen) {
+        waa_pic_gen = gen;
+        waa_pic_state = waa_pic_tries = 0;
+    }
+    if (!waa_jci_objs("picture", &cm, &vm)) return;
+    vs = *(volatile unsigned *)((char *)vm + JCI_VM_STATE);
+    wanted = vs == 3 || vs == 4;
+    if (__sync_lock_test_and_set(&waa_pic_rearm, 0) && waa_pic_state != 2) waa_pic_state = 0;
+    if (waa_pic_state == 0) {
+        if (!wanted) {
+            waa_pic_last = waa_frames();
+            return;
+        }
+        waa_pic_base = waa_pic_last;
+        waa_pic_wait = 0;
+        /* No count, no judgement. */
+        waa_pic_state = waa_frames() ? 1 : 4;
+    }
+    if (waa_pic_state == 1) {
+        if (!wanted) {
+            waa_pic_state = 0;
+            return;
+        }
+        now = waa_frames();
+        if (now != waa_pic_base && waa_pic_early) {
+            /* Decoded, but the screen was never opened: restart the video once. */
+            if (!waa_not_in_reverse()) {
+                waa_pic_wait = 0;
+                return;
+            }
+            if (++waa_pic_wait < PIC_HIDDEN) return;
+            waa_pic_wait = 0;
+            waa_pic_early = 0;
+            waa_pic_base = now;
+            waa_pic_note("picture=hidden\n", 5);
+            waa_ask(UNLOCK_PATH);
+            waa_pic_state = 2;
+            base = waa_jci_base();
+            ((waa_rfc_fn)waa_sym(base, JCI_RECV_FOCUS))(vm, JCI_VP_FORCE_NATIVE);
+            return;
+        }
+        if (now != waa_pic_base) {
+            waa_pic_note(waa_pic_tries ? "picture=again\n" : "picture=ok\n", 1);
+            waa_pic_tries = 0;
+            waa_pic_state = 3;
+            return;
+        }
+        if (!waa_not_in_reverse()) {
+            waa_pic_wait = 0;
+            return;
+        }
+        if (++waa_pic_wait < PIC_WAIT) return;
+        waa_pic_wait = 0;
+        if (waa_pic_tries >= PIC_TRIES) {
+            waa_pic_state = 4;
+            waa_pic_note("picture=failed\n", 4);
+            waa_ask(PIC_FAILED_PATH);
+            return;
+        }
+        waa_pic_tries++;
+        waa_pic_note("picture=missing\n", 2);
+        waa_ask(UNLOCK_PATH);
+        waa_pic_state = 2;
+        base = waa_jci_base();
+        ((waa_rfc_fn)waa_sym(base, JCI_RECV_FOCUS))(vm, JCI_VP_FORCE_NATIVE);
+        return;
+    }
+    if (waa_pic_state == 2) {
+        /* Mazda's interface may have come back by itself, with a picture. */
+        if (wanted && waa_frames() != waa_pic_base) {
+            waa_pic_note("picture=again\n", 1);
+            waa_pic_tries = 0;
+            waa_pic_state = 3;
+            return;
+        }
+        if (!waa_not_in_reverse()) return;
+        if (++waa_pic_wait < PIC_BACK) return;
+        waa_pic_wait = 0;
+        waa_pic_state = 1;
+        waa_pic_base = waa_frames();
+        if (!waa_video_active(gen)) return;
+        base = waa_jci_base();
+        ((waa_rfc_fn)waa_sym(base, JCI_RECV_FOCUS))(vm, JCI_VP_FORCE_PROJECTION);
+        return;
+    }
+    /* Shown, or given up: wait until Android Auto leaves the screen. */
+    if (!wanted) {
+        waa_pic_state = 0;
+        if (waa_pic_tries >= PIC_TRIES) waa_pic_tries = PIC_TRIES - 1;
+    }
+}
+
+static void waa_front_again(void) {
+    unsigned gen = waa_video_gen_get(), base, vs;
+    void *cm, *vm;
+    if (waa_mode != 1 || !waa_video_active(gen) || waa_focus_done_gen != gen) return;
+    if (waa_front_gen != gen) {
+        waa_front_gen = gen;
+        waa_front_age = waa_front_lost = waa_front_state = 0;
+    }
+    /* front_state: 0 not shown yet, 1 shown, 2 done for this session. */
+    if (waa_front_state == 2 || waa_pic_state == 2) return;
+    waa_front_age++;
+    if (!waa_front_lost && waa_front_age > FRONT_WINDOW) {
+        waa_front_state = 2;
+        return;
+    }
+    if (!waa_jci_objs("front", &cm, &vm)) return;
+    vs = *(volatile unsigned *)((char *)vm + JCI_VM_STATE);
+    if (vs == 4) {
+        waa_front_state = 1;
+        waa_front_lost = 0;
+        return;
+    }
+    if (!waa_front_state || vs != 0) return;
+    if (++waa_front_lost <= FRONT_WAIT) return;
+    waa_front_state = 2;
+    if (!waa_not_in_reverse()) {
+        status("front_again=reverse\n");
+        return;
+    }
+    if (!waa_video_active(gen)) return;
+    /* The phone's ON may have to be delivered once more as well. */
+    waa_projection_replay_done = 0;
+    status("front_again=called\n");
+    waa_audio_event("front_again", waa_front_age, vs);
+    base = waa_jci_base();
+    ((waa_rfc_fn)waa_sym(base, JCI_RECV_FOCUS))(vm, JCI_VP_PROJECTION);
 }
 
 /* RaceAap normally queues this member function from the phone's projection
@@ -1694,6 +1973,8 @@ static void *waa_starter(void *arg) {
         if ((gen = __sync_lock_test_and_set(&waa_projection_replay_pending, 0)))
             waa_replay_projection_on(gen);
         waa_regrant_video();
+        waa_front_again();
+        waa_picture_watch();
         if (__sync_lock_test_and_set(&waa_stop_pending, 0) && waa_handle)
             waa_stop_session("stop_session=%s\n");
         if (__sync_lock_test_and_set(&waa_start_pending, 0)) {
@@ -1807,7 +2088,7 @@ static void *waa_touch_reader(void *arg) {
     touch_reset(&st);
     st.slot = 0;
     for (;;) {
-        if (waa_last_get() != 0x302) {
+        if (waa_mode != 1 || waa_last_get() != 0x302) {
             if (fd >= 0) { close(fd); fd = -1; }
             touch_reset(&st);
             sleep(1);
@@ -1830,7 +2111,8 @@ static void *waa_touch_reader(void *arg) {
         p.events = 1;               /* POLLIN */
         p.revents = 0;
         r = poll(&p, 1, 100);
-        block = waa_touch_driving ? 0 : touch_gate_block(&waa_gate, waa_ms());
+        /* 1.6.3: no taps for a phone picture that nobody can see. */
+        block = waa_pic_early || waa_pic_state == 2 ? 1 : waa_touch_driving ? 0 : touch_gate_block(&waa_gate, waa_ms());
         if (block != last_block && logged < 32) {
             logged++;
             last_block = block;
@@ -1866,7 +2148,7 @@ int aap_create_session(void *attributes, void *wifi, void *callbacks, void *hand
      * the background threads never read a half-rewritten table. */
     if (threads_started) mode = waa_mode;
     else {
-        mode = waa_read_conf() ? 1 : waa_observe_flag() ? 2 : 0;
+        mode = waa_read_conf() ? 1 : waa_observe_flag() ? 2 : waa_exists(EARLY_PATH) ? WAA_WAITING : 0;
         waa_mode = mode;
     }
     if (mode != 0 && callbacks) {
@@ -1913,9 +2195,9 @@ int aap_create_session(void *attributes, void *wifi, void *callbacks, void *hand
         }
     }
     /* 1.0.59: WAA-FPS-30's corrected copy, only when no 1.0.58f copy was swapped in. */
-    if (mode == 1 && !attr_override)
+    if ((mode == 1 || mode == WAA_WAITING) && !attr_override)
         attributes = (void *)waa_attr_path((const char *)attributes, create_logged < CREATE_LOG_LIMIT);
-    if (mode == 1 && waa_exists(TOUCH_FLAG_PATH)) {
+    if ((mode == 1 || mode == WAA_WAITING) && waa_exists(TOUCH_FLAG_PATH)) {
         const char *t = waa_touch_xml((const char *)attributes);
         if (t) attributes = (void *)t;
         waa_touch_driving = waa_exists(TOUCH_DRIVING_PATH);
@@ -1925,7 +2207,8 @@ int aap_create_session(void *attributes, void *wifi, void *callbacks, void *hand
     }
     result = ((create_fn)waa_slots[WAA_CREATE_INDEX])(attributes, 0, cbs, handle);
     if (__sync_fetch_and_add(&create_logged, 1) < CREATE_LOG_LIMIT) {
-        status(mode == 1 ? "wireless=enabled\n" : mode == 2 ? "wireless=observe\n" : "wireless=disabled\n");
+        status(mode == 1 ? "wireless=enabled\n" : mode == 2 ? "wireless=observe\n" :
+               mode == WAA_WAITING ? "wireless=waiting\n" : "wireless=disabled\n");
         snprintf(line, sizeof line, "create_session=%d\n", result);
         status(line);
         status(attr_override ? "attr_path=override\n" : "attr_path=stock\n");

@@ -203,7 +203,7 @@ if (cmd === 'jci-dialog') {
 } else if (cmd === 'pidof') {
   const s = state();
   const name = args[0];
-  if (name === 'bds') console.log(s.bdsPid);
+  if (name === 'bds' && !s.bdsOff) console.log(s.bdsPid);
   else if (name === 'hostapd' && s.hostapd) console.log('2001');
   else if (name === 'udhcpd' && s.udhcpd) console.log('2002');
   else if (name === 'wpa_supplicant' && !s.wpaKilled) console.log('2003');
@@ -215,7 +215,7 @@ if (cmd === 'jci-dialog') {
   const conf = fs.readFileSync(args[args.length - 1], 'utf8');
   // 1.1.0: the dongle AP: 5 GHz HT40 on 36-48, or its 2.4 GHz HT20 form.
   const dongle = process.env.STEP5C_USBWIFI !== undefined;
-  if (dongle && !(/^interface=wlan1$/m.test(conf) && /^wmm_enabled=1$/m.test(conf) && !/^dtim_period=/m.test(conf) &&
+  if (dongle && !(/^interface=(wlan1|waa0)$/m.test(conf) && /^wmm_enabled=1$/m.test(conf) && !/^dtim_period=/m.test(conf) &&
       ((/^hw_mode=a$/m.test(conf) && /^channel=(36|40|44|48)$/m.test(conf) && /^ieee80211n=1$/m.test(conf) &&
         /^ht_capab=\[HT40[+-]\]\[SHORT-GI-20\]\[SHORT-GI-40\]$/m.test(conf)) ||
        (/^hw_mode=g$/m.test(conf) && /^channel=([1-9]|1[01])$/m.test(conf) && /^ieee80211n=1$/m.test(conf) &&
@@ -335,7 +335,20 @@ if (cmd === 'jci-dialog') {
   if (name === '8821au') {
     const how = process.env.STEP5C_USBWIFI_INSMOD || '';
     if (how === 'fail' || (how === 'params' && args.length > 1)) process.exit(1);
+    // 1.6.5: loaded with a name of its own, the dongle is waa0, never wlan0.
+    const own = args.includes('ifname=waa%d');
+    if (own && !fs.existsSync(path.join(root, 'sys/module/cfg80211'))) process.exit(1);
     fs.mkdirSync(path.join(root, 'sys/module/8821au'), { recursive: true });
+    if (own) {
+      fs.writeFileSync(path.join(root, 'sys/module/8821au/own'), '');
+      const net = path.join(root, 'sys/class/net');
+      if (fs.existsSync(path.join(net, 'wlan1'))) fs.renameSync(path.join(net, 'wlan1'), path.join(net, 'waa0'));
+    }
+    process.exit(0);
+  }
+  if (name === 'compat' || name === 'cfg80211') {
+    if (process.env.STEP5C_CFG_FAIL === '1') process.exit(1);
+    fs.mkdirSync(path.join(root, 'sys/module', name), { recursive: true });
     process.exit(0);
   }
   if ((process.env.STEP5C_ETH_INSMOD_FAIL || '').split(',').includes(name)) process.exit(1);
@@ -380,6 +393,15 @@ if (cmd === 'jci-dialog') {
       process.stdout.write(process.env.STEP5C_VALID_CONNECT);
     }, 100);
   }
+  // early-nudge: the phone calls again once BDS has been restarted.
+  if (mode === 'early-nudge') {
+    const was = state().restartsBds;
+    const poll = setInterval(() => {
+      let now = was; try { now = state().restartsBds; } catch {}
+      if (now === was) return;
+      clearInterval(poll); process.stdout.write(process.env.STEP5C_VALID_CONNECT);
+    }, 200);
+  }
   process.on('SIGTERM', () => process.exit(0));
   setInterval(() => {}, 1000);
 } else if (cmd === 'dbus-send') {
@@ -387,7 +409,8 @@ if (cmd === 'jci-dialog') {
   const s = state();
   if (args.includes('org.freedesktop.DBus.ListNames')) {
     console.log('method return sender=org.freedesktop.DBus -> dest=:1.9 reply_serial=2\n   array [');
-    console.log('      string "org.freedesktop.DBus"\n      string "com.jci.bds"');
+    console.log('      string "org.freedesktop.DBus"');
+    if (!s.bdsOff) console.log('      string "com.jci.bds"');
     if (fs.existsSync(path.join(root, 'proc', String(s.aapaPid)))) console.log('      string "com.jci.aapa"');
     console.log('   ]');
   } else if (args.includes('com.jci.aapa.NotifyDeviceConnection')) {
@@ -500,6 +523,14 @@ if (cmd === 'jci-dialog') {
     fs.copyFileSync(s.boundBds ? s.configBds : path.join(dir, 'stock-bds.xml'),
       path.join(root, 'tmp/BdsConfiguration.xml'));
     log('restart-bds', { bound: s.boundBds });
+    if (s.bdsOff !== undefined) {
+      const up = parseFloat(fs.readFileSync(path.join(root, 'proc/uptime'), 'utf8'));
+      fs.appendFileSync(path.join(root, 'tmp/smevents.txt'), `5,bds,SM_SVC_CMD_STOPPED,${up + 1}\n6,bds,SM_SVC_CMD_STARTED,${up + 2}\n`);
+    }
+  } else if (svc === 'jciBCA') {
+    log('restart-bca');
+    const up = 99999999.6;
+    fs.appendFileSync(path.join(root, 'tmp/smevents.txt'), `1,jciBCA,SM_SVC_CMD_STOPPED,${up}\n2,jciBCA,SM_SVC_CMD_STARTED,${up}\n`);
   } else {
     s.restartsAapa++;
     const first = s.restartsAapa === 1;
@@ -523,7 +554,7 @@ if (cmd === 'jci-dialog') {
         // behind. Post-create lines (update_info and later) arrive only via
         // the waa-handshake branch below, in the real order: nothing the
         // phone has not done yet is visible before the handshake runs.
-        const status = ['shim=1.4.3'];
+        const status = ['shim=1.6.6'];
         if (fs.existsSync(path.join(aawl, 'touch'))) status.push('touch=on');
         if (mode === 'stock-missing') status.push('load=dlopen-failed');
         else {
@@ -600,7 +631,9 @@ if (cmd === 'jci-dialog') {
     log('listener-forbidden');
     process.exit(3);
   }
-  if (mode !== 'no-handshake') {
+  // early-nudge: after the early start (two BDS restarts belong to the first
+  // drive) the phone takes no answer until BDS has been restarted once more.
+  if (mode !== 'no-handshake' && !(mode === 'early-nudge' && state().restartsBds === 2)) {
     process.stdout.write('status=start_sent\nstatus=info_request_received\nstatus=info_response_sent\n' +
       'status=phone_status_received\nframe id=9 size=3 ssid=AA-test\nframe id=7 size=15 f2=5277 f3=0\n' +
       'status=phone_status_received\nframe id=6 size=11 f1=-2\nstatus=complete\n');
