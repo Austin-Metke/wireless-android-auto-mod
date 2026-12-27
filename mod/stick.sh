@@ -111,7 +111,7 @@ settings_read() {
         esac
     done < "$SETTINGS"
     [ "${#SET_BAD}" -le 12 ] || SET_BAD="$(printf '%.9s' "$SET_BAD")..."
-    # Installed: the dongle has the port, and no SSH key is stored on the car.
+    # Installed: the dongle has the port; SSH over Ethernet is then rescue.sh's.
     [ "$RESIDENT" = 0 ] || SET_ETH=off
 }
 # flag NAME: is this option on, from settings.txt or its empty file?
@@ -1147,6 +1147,14 @@ verify_payload() {
     [ "$(echo $got)" = "$(echo $want)" ] || return 1
     [ -n "$SHIM_SHA256" ]
 }
+# Open Connect (github.com/aeharding/open-connect) writes these files in RAM at
+# every start, before any service. Its wireless Android Auto uses the same
+# Bluetooth service, aap_service settings and hand-over as this mod, and its
+# wireless CarPlay the car's own hotspot programs: only one can run.
+oc_wireless() {
+    [ -e "$WAA_ROOT/tmp/open-connect/feature/aa-wireless.on" ] || [ -e "$WAA_ROOT/tmp/open-connect/feature/wireless.on" ]
+}
+OC_TEXT="Open Connect's wireless Android Auto or CarPlay is on.\nOnly one wireless mod can run at a time.\nTurn both off in Open Connect, restart the car,\nthen insert this stick again. Nothing was changed on the car."
 # Process name to PID via /proc/N/comm, using the shell's read (no fork per PID).
 proc_pid() {
     local d name
@@ -4104,7 +4112,7 @@ fps_report() {
         kv fps30 not-used
         return 0
     fi
-    attr=$(status_value attr 'fps30\|fps30-ucp\|stock\|missing' | head -n 1)
+    attr=$(status_value attr 'fps30\|fps30-ucp\|fps30-oc\|open-connect\|stock\|missing' | head -n 1)
     kv fps30_attr "${attr:-none}"
     setattrs=$(status_value setattr 'before-create\|before-start\|after-start')
     first=$(printf '%s\n' "$setattrs" | head -n 1)
@@ -4217,9 +4225,14 @@ resident_menu() {
     st=$(resident_do status)
     case "$st" in
         "hook=stock payload=no "*)
+            ! oc_wireless || menu_done "$OC_TEXT" 1
             menu_ask INSTALL "RUN ONCE" "Install Wireless Android Auto on this car?\nIt then starts by itself when the Wi-Fi dongle is plugged in.\nIt changes two startup files. UNINSTALL puts them back.\nPark first, and keep the car on until it is done." || return 0
             resident_install ;;
-        hook=unknown*|hook=missing*) return 0 ;;
+        # Another mod's line in a startup file, or no such file.
+        "hook=unknown payload=no "*|"hook=missing payload=no "*)
+            ! oc_wireless || menu_done "$OC_TEXT" 1
+            menu_ask "RUN ONCE" CLOSE "Another change was found in the car's startup files,\nso the mod cannot be installed permanently.\nIt can run once from this stick." && return 0
+            exit 0 ;;
     esac
     # Installed. A session may still be ending after the dongle came out.
     while [ -d "$LOCK" ] || { [ -e "$UW_DIR/RESIDENT" ] && [ "$n" -lt 30 ]; }; do
@@ -4230,10 +4243,14 @@ resident_menu() {
     done
     case "$st" in *disabled=yes) n="Wireless Android Auto turned itself off after failed starts.\nChoose INSTALL to turn it on again." ;;
         *) n="Wireless Android Auto is installed.\nINSTALL again to use this stick's version and settings.txt?" ;; esac
-    if menu_ask INSTALL OTHER "$n"; then resident_install; fi
+    if oc_wireless; then
+        menu_ask OTHER CLOSE "Wireless Android Auto is installed, but it does not start:\nOpen Connect's wireless Android Auto or CarPlay is on.\nTurn both off there and restart the car to use this mod." || exit 0
+    elif menu_ask INSTALL OTHER "$n"; then resident_install; fi
     if menu_ask UNINSTALL OTHER "Remove Wireless Android Auto from this car?\nThe original startup files are put back.\nPark first, and keep the car on until it is done."; then
         popup "Uninstalling. Do not turn the car off..."
         out=$(resident_do uninstall)
+        [ "$out" != uninstalled-kept ] ||
+            menu_done "Removed. A startup file that another mod has changed\nwas left as it is.\nRestart the car."
         [ "$out" = uninstalled ] || menu_done "Not removed.\n$out" 1
         menu_done "Removed. The original startup files are back.\nRestart the car."
     fi
@@ -4643,6 +4660,7 @@ kv firmware "$FW"
 [ "$EARLY" = 0 ] || kv early "$(grep -Ev '^(mon|red|stock_ino)=' "$EARLY_DIR/state" | tr '\n' ',' | sed 's/,$//')"
 if [ "$USBWIFI" = 1 ]; then kv usb_wifi on; [ "$UW_STAGED" = 1 ] && kv usb_wifi_staged yes; fi
 
+oc_wireless && { kv open_connect wireless; fail open-connect "Open Connect's wireless Android Auto or CarPlay is on.\nOnly one wireless mod can run at a time."; }
 is_wcp && { kv board WCP; fail wcp-board "Wireless-CarPlay board detected; this test is UCP-only."; }
 kv board UCP
 stock_files() {

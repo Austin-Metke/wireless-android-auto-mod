@@ -34,7 +34,18 @@ room || { ROOM=0; rm -rf "$D/runs" "$D/logs" "$D/boot.log"; }
 LOGS=off
 [ "$(tr 'A-Z' 'a-z' < "$P/settings.txt" 2>/dev/null | sed 's/#.*//' | tr -d ' \t\r"' | grep '^logs=' | tail -n 1)" != logs=on ] || LOGS=on
 say() { [ "$ROOM" = 1 ] || return 0; printf '%s %s\n' "$(uptime_s)" "$1" >> "$D/boot.log"; }
-stop() { say "stop: $1"; sync; exit 0; }
+stop() { say "stop: $1"; early_undo; sync; exit 0; }
+# An early start that no session takes over: Mazda's own files again, and nobody
+# left listening. The two services keep what they have loaded for this drive.
+early_undo() {
+    local f
+    [ -e "$R/tmp/waa-early/done" ] || return 0
+    rm -f "$R/tmp/waa-early/done"
+    ! grep -q '^aapa=in-place$' "$R/tmp/waa-early/state" || umount -l "$R/usr/lib/libaap_interface.so" 2>/dev/null
+    ! grep -q '^bds=in-place$' "$R/tmp/waa-early/state" || umount -l "$R/jci/bds/BdsConfiguration.xml" 2>/dev/null
+    for f in $(sed -n 's/^\(mon\|red\)=\([0-9][0-9]*\)$/\2/p' "$R/tmp/waa-early/state"); do kill "$f" 2>/dev/null; done
+    say "early start taken back"
+}
 num() { local v=; read -r v < "$1" 2>/dev/null; case "$v" in ''|*[!0-9]*) v=0 ;; esac; echo "$v"; }
 # One pop-up, once the screen is up, gone again after 20 s.
 notice() {
@@ -60,6 +71,18 @@ elif [ -s "$CRASH/last.txt" ]; then
     mv "$CRASH/last.txt" "$D/logs/session-1.txt"
 fi
 [ ! -e "$D/disabled" ] || stop disabled
+# Open Connect's wireless Android Auto and CarPlay need the same Bluetooth service
+# and hotspot programs. It writes these two files in RAM before any service starts.
+# Not a fault: nothing is counted, and it is said once, until that has changed.
+if [ -e "$R/tmp/open-connect/feature/aa-wireless.on" ] || [ -e "$R/tmp/open-connect/feature/wireless.on" ]; then
+    if [ ! -e "$D/oc-told" ]; then
+        : > "$D/oc-told"
+        sync
+        notice "Wireless Android Auto Mod does not start:\nOpen Connect's wireless Android Auto or CarPlay is on.\nOnly one wireless mod can run at a time."
+    fi
+    stop "open connect wireless"
+fi
+rm -f "$D/oc-told"
 
 # --- Did the last start crash the car? ---
 # install-patches.sh writes "attempt" just before the driver loads; it is

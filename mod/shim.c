@@ -133,6 +133,13 @@ long times(void *);
 #define TOUCH_FLAG_PATH "/tmp/waa-aawl/touch"
 #define TOUCH_DRIVING_PATH "/tmp/waa-aawl/touch-driving"
 #define ATTR_TOUCH_PATH "/tmp/waa-aawl/attributes_touch.xml"
+/* Open Connect (github.com/aeharding/open-connect) can run on the same car. With
+ * its Android Auto touchscreen or HUD navigation on, its library sits between
+ * jciAAPA and this one and passes the path of its own attribute file, made from
+ * the stock one that jciAAPA picked. Its additions must reach the phone, so only
+ * the 30 fps picture is put into a copy of that file (waa_oc_xml). */
+#define OC_ATTR_PATH "/tmp/open-connect/feature/aa.xml"
+#define ATTR_OC_PATH "/tmp/waa-aawl/attributes_oc.xml"
 #define TOUCH_DEV_PATH "/dev/input/filtered-touchscreen0"
 #define SHIM_VERSION "1.6.6"
 #define CREATE_LOG_LIMIT 8
@@ -923,6 +930,55 @@ static int waa_exists(const char *path) {
     return 1;
 }
 
+static int waa_same(const char *a, const char *b) {
+    while (*a && *a == *b) a++, b++;
+    return *a == *b;
+}
+
+/* A whole file into buf, 0 when it cannot be read or does not fit. */
+static unsigned waa_slurp(const char *path, char *buf, unsigned size) {
+    unsigned n = 0;
+    int r = 0, fd = open(path, O_RDONLY, 0);
+    if (fd < 0) return 0;
+    while (n < size && (r = read(fd, buf + n, size - n)) > 0) n += (unsigned)r;
+    close(fd);
+    return r < 0 || n == size ? 0 : n;
+}
+
+/* The first <video>...</video>: its start, and in *end the byte after it. */
+static int waa_video_block(const char *b, unsigned n, unsigned *start, unsigned *end) {
+    static const char open_tag[] = "<video>", close_tag[] = "</video>";
+    unsigned i, j, have = 0;
+    for (i = 0; i < n; i++) {
+        const char *tag = have ? close_tag : open_tag;
+        unsigned len = have ? sizeof close_tag - 1 : sizeof open_tag - 1;
+        for (j = 0; j < len && i + j < n && b[i + j] == tag[j]; j++)
+            ;
+        if (j != len) continue;
+        if (have) { *end = i + len; return 1; }
+        *start = i;
+        have = 1;
+    }
+    return 0;
+}
+
+/* Open Connect's attribute file with the <video> part of our 30 fps copy (the
+ * same in both of our copies). 0 when that does not work: then Open Connect's
+ * file goes to the phone as it is, at the car's own 60 fps. */
+static const char *waa_oc_xml(void) {
+    static char oc[16384], ours[16384];
+    unsigned n, m, s1, e1, s2, e2;
+    int fd, ok;
+    if (!(m = waa_slurp(ATTR_PATH, ours, sizeof ours)) || !waa_video_block(ours, m, &s2, &e2) ||
+        !(n = waa_slurp(OC_ATTR_PATH, oc, sizeof oc)) || !waa_video_block(oc, n, &s1, &e1)) return 0;
+    fd = open(ATTR_OC_PATH, O_WRONLY | O_CREAT | 01000 /* O_TRUNC */, 0644);
+    if (fd < 0) return 0;
+    ok = write(fd, oc, s1) == (int)s1 && write(fd, ours + s2, e2 - s2) == (int)(e2 - s2) &&
+         write(fd, oc + e1, n - e1) == (int)(n - e1);
+    close(fd);
+    return ok ? ATTR_OC_PATH : 0;
+}
+
 static const char *waa_attr_path(const char *requested, int log) {
     const char *use, *tag;
     int fd;
@@ -934,6 +990,11 @@ static const char *waa_attr_path(const char *requested, int log) {
         return requested;
     }
     close(fd);
+    if (waa_same(requested, OC_ATTR_PATH)) {
+        use = waa_oc_xml();
+        if (log) status(use ? "attr=fps30-oc\n" : "attr=open-connect\n");
+        return use ? use : requested;
+    }
     n = (unsigned)strlen(requested);
     for (i = 0; n >= 8 && i < 8 && requested[n - 8 + i] == "_UCP.xml"[i]; i++)
         ;
@@ -2198,12 +2259,16 @@ int aap_create_session(void *attributes, void *wifi, void *callbacks, void *hand
     if ((mode == 1 || mode == WAA_WAITING) && !attr_override)
         attributes = (void *)waa_attr_path((const char *)attributes, create_logged < CREATE_LOG_LIMIT);
     if ((mode == 1 || mode == WAA_WAITING) && waa_exists(TOUCH_FLAG_PATH)) {
+        /* Open Connect's file already declares the touch screen when its own
+         * touch is on, and it then sends the touches itself: only one of the
+         * two may. waa_touch_xml refuses such a file. */
         const char *t = waa_touch_xml((const char *)attributes);
+        int oc = attributes && (waa_same(attributes, OC_ATTR_PATH) || waa_same(attributes, ATTR_OC_PATH));
         if (t) attributes = (void *)t;
         waa_touch_driving = waa_exists(TOUCH_DRIVING_PATH);
         waa_touch_on = t != 0;
         if (t && waa_touch_driving) status("touch_driving=on\n");
-        status(t ? "touch=on\n" : "touch=xml-refused\n");
+        status(t ? "touch=on\n" : oc ? "touch=open-connect\n" : "touch=xml-refused\n");
     }
     result = ((create_fn)waa_slots[WAA_CREATE_INDEX])(attributes, 0, cbs, handle);
     if (__sync_fetch_and_add(&create_logged, 1) < CREATE_LOG_LIMIT) {

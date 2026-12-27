@@ -27,6 +27,8 @@ if [ -z "$R" ]; then
 fi
 [ -f "$D/try" ] && [ -f "$K/KIT.SHA256" ] || exit 0
 for f in disabled attempt slow-start no-early early-used; do [ ! -e "$D/$f" ] || exit 0; done
+# Open Connect's own wireless is on: boot.sh stays out as well, and says so.
+for f in aa-wireless.on wireless.on; do [ ! -e "$R/tmp/open-connect/feature/$f" ] || exit 0; done
 [ ! -e "$A" ] && [ ! -e "$R/tmp/waa-boot.lock" ] && mkdir "$E" 2>/dev/null || exit 0
 # Tenths of a second since power-on, without starting a program.
 up() { local u rest; read -r u rest < "$R/proc/uptime"; rest=${u#*.}; echo "${u%%.*}${rest%?}"; }
