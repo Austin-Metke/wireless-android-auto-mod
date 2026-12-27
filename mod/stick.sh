@@ -337,7 +337,7 @@ JOIN_PID=
 RESP_LOOP_PID=
 DHCP_RESTARTS=0 DHCP_NO_LEASE_SECS=0
 LOCKED=0 SHIM_MOUNTED=0 AAPA_RESTARTED=0 BDS_MOUNTED=0 BDS_RESTARTED=0
-IP_SET=0 FW_RULE=0 DHCP_FW_RULE=0 SSH_FW=0 SSH_UP=0 SSH=0 MADE_AAWL=0 MADE_WORK=0
+IP_SET=0 FW_RULE=0 DHCP_FW_RULE=0 CLOSE_RULE=0 IPV6=none SSH_FW=0 SSH_UP=0 SSH=0 MADE_AAWL=0 MADE_WORK=0
 ssh_state=no
 ssh_fail=none
 ssh_exit=none
@@ -767,6 +767,14 @@ stick_in_port() {
     done < "$WAA_ROOT/proc/mounts"
     return 1
 }
+# Mazda turns IPv6 off on wlan0, and Android Auto does not use it here. A new
+# interface starts with it on, so this runs before every start of the network.
+ipv6_off() {
+    local f="$WAA_ROOT/proc/sys/net/ipv6/conf/$IF/disable_ipv6"
+    [ -e "$f" ] || { IPV6=none; return 0; }
+    echo 1 > "$f" 2>/dev/null
+    if [ "$(cat "$f" 2>/dev/null)" = 1 ]; then IPV6=off; else IPV6=on; fi
+}
 # The access point again, on the new interface, with the same settings.
 ap_resume() {
     local i=0 mac
@@ -779,6 +787,7 @@ ap_resume() {
     if_index
     IF_INDEX=$IF_NOW
     ifconfig "$IF" down >/dev/null 2>&1
+    ipv6_off
     rm -rf "$WORK/hostapd.ctrl"
     hostapd -d -t "$WORK/hostapd.conf" >> "$WORK/hostapd.log" 2>&1 &
     HOSTAPD_PID=$!
@@ -789,7 +798,7 @@ ap_resume() {
     done
     ifconfig "$IF" "$AP_IP" netmask 255.255.255.0 up >/dev/null 2>&1 || return 1
     udhcpd "$WORK/udhcpd.conf" >/dev/null 2>&1
-    DHCP_PID=$(first_pid udhcpd || echo "")
+    DHCP_PID=$(dhcp_pid || echo "")
     [ -n "$DHCP_PID" ] || return 1
     HAPD_MON_STARTS=0
     hapd_mon_ensure
@@ -1064,6 +1073,15 @@ sha256_of() {
 # 1.5.0: many files with one openssl: starting it once per file took seconds while
 # the car was starting up. Prints one hash a line, in the order given.
 sha256_list() { openssl dgst -sha256 "$@" 2>/dev/null | sed 's/^.*)= *//'; }
+# Our own DHCP server, never one that the car or another mod runs.
+dhcp_pid() {
+    local p
+    for p in $(pidof udhcpd 2>/dev/null); do
+        case "$p" in ''|*[!0-9]*) continue ;; esac
+        tr '\0' '\n' 2>/dev/null < "$WAA_ROOT/proc/$p/cmdline" | grep -qF "$WORK/udhcpd.conf" && { printf '%s\n' "$p"; return 0; }
+    done
+    return 1
+}
 inode_of() { stat -c %i "$1" 2>/dev/null; }
 firmware() {
     local ini="$WAA_ROOT/jci/version.ini" ver patch
@@ -3543,6 +3561,10 @@ stop_ap() {
         iptables -D INPUT -i "$IF" -p udp --dport 67 -j ACCEPT 2>/dev/null
         DHCP_FW_RULE=0
     fi
+    if [ "$CLOSE_RULE" = 1 ]; then
+        iptables -D INPUT -i "$IF" -j DROP 2>/dev/null
+        CLOSE_RULE=0
+    fi
     if [ "$IP_SET" = 1 ]; then
         ifconfig "$IF" 0.0.0.0 2>/dev/null
         IP_SET=0
@@ -5078,11 +5100,15 @@ printf 'ssid=%s\nkey=%s\nbssid=%s\n' "$SSID" "$PSK" "$BSSID" > "$WORK/responder.
 bds_early
 
 popup "Starting the car's Wi-Fi network.\nBluetooth comes next. Please wait..."
-if first_pid wpa_supplicant >/dev/null; then
+# Only where the built-in radio is used: nothing starts it again, and the dongle
+# is an interface of its own.
+if [ "$USBWIFI" = 0 ] && first_pid wpa_supplicant >/dev/null; then
     killall wpa_supplicant 2>/dev/null
     sleep 1
 fi
 ifconfig "$IF" down >/dev/null 2>&1
+ipv6_off
+kv ap_ipv6 "$IPV6"
 sleep 1
 fw_bcn_apply
 iw reg set US >/dev/null 2>&1
@@ -5189,6 +5215,12 @@ option dns $AP_IP
 option lease 86400
 EOF
 : > "$WORK/udhcpd.leases"
+# Nothing but DHCP and Android Auto is wanted on the dongle: this rule is put in
+# first, so it stays below the two that follow.
+if [ "$USBWIFI" = 1 ]; then
+    iptables -I INPUT 1 -i "$IF" -j DROP >/dev/null 2>&1 && CLOSE_RULE=1
+    kv ap_closed "$CLOSE_RULE"
+fi
 # The stock firewall normally permits DHCP, but UCP units can retain a stale
 # policy after another Wi-Fi mode. Make the required request path explicit;
 # this rule is removed by stop_ap and does not open any other service.
@@ -5196,7 +5228,7 @@ iptables -I INPUT 1 -i "$IF" -p udp --dport 67 -j ACCEPT >/dev/null 2>&1 &&
     DHCP_FW_RULE=1
 [ "$DHCP_FW_RULE" = 1 ] || fail firewall-dhcp "Could not open DHCP on wlan0."
 udhcpd "$WORK/udhcpd.conf" >/dev/null 2>&1
-DHCP_PID=$(first_pid udhcpd || echo "")
+DHCP_PID=$(dhcp_pid || echo "")
 [ -n "$DHCP_PID" ] || fail dhcp "DHCP server did not start."
 
 # A phone can remain associated while a one-shot udhcpd instance has lost its
@@ -5209,7 +5241,7 @@ dhcp_watchdog() {
             [ -z "$DHCP_PID" ] || { kill "$DHCP_PID" 2>/dev/null; wait "$DHCP_PID" 2>/dev/null; DHCP_PID=; }
             sleep 1
             udhcpd "$WORK/udhcpd.conf" >/dev/null 2>&1
-            DHCP_PID=$(first_pid udhcpd || echo "")
+            DHCP_PID=$(dhcp_pid || echo "")
             DHCP_RESTARTS=1
             DHCP_NO_LEASE_SECS=0
             mark dhcp-restart
@@ -5871,7 +5903,7 @@ kv log_send_err "$log_senderr"
 kv log_videoink "$log_videoink"
 kv log_wifi_restart "$log_wifirestart"
 kv log_tcp_server "$log_tcpserver"
-if first_pid udhcpd >/dev/null 2>&1; then kv udhcpd_alive yes
+if dhcp_pid >/dev/null 2>&1; then kv udhcpd_alive yes
 else kv udhcpd_alive no
 fi
 # Count leases only. The raw dumpleases output carries the phone's MAC and

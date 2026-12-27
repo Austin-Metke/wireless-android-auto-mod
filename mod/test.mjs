@@ -764,6 +764,8 @@ unsigned waa_t_start(unsigned h, unsigned si) {
         fs.writeFileSync(path.join(net, 'address'), '02:00:00:00:00:07\n');
         fs.writeFileSync(path.join(net, 'ifindex'), '9\n');
         fs.symlinkSync(drv, path.join(net, 'device/driver'));
+        fs.mkdirSync(path.join(root, 'proc/sys/net/ipv6/conf/wlan1'), { recursive: true });
+        fs.writeFileSync(path.join(root, 'proc/sys/net/ipv6/conf/wlan1/disable_ipv6'), '0\n');
       };
       // The user: pull the stick at the prompt, then plug the dongle in.
       if (await until(() => seen('Unplug the USB stick now') || seen('USB stick back in'), 90, 'the swap prompt') &&
@@ -965,6 +967,12 @@ unsigned waa_t_start(unsigned h, unsigned si) {
       assert.ok(texts.indexOf('Unplug the USB stick now') < texts.indexOf('Stick removed') &&
         texts.indexOf('Stick removed') < texts.indexOf('Wi-Fi dongle found. Leave it plugged in'), 'usbwifi: swap prompts in order');
     }
+    // Only DHCP and Android Auto may come in on the dongle, IPv6 is off, and the
+    // car's own Wi-Fi client is left alone.
+    has(r, ['ap_ipv6=off', 'ap_closed=1'], 'usbwifi');
+    const rules = caseCmds('usbwifi').filter(x => x.kind === 'firewall-add').at(-1).rules;
+    assert.deepEqual(rules, ['INPUT -i wlan1 -p tcp --dport 5288 -j ACCEPT', 'INPUT -i wlan1 -p udp --dport 67 -j ACCEPT', 'INPUT -i wlan1 -j DROP']);
+    assert.ok(!caseCmds('usbwifi').some(x => x.kind === 'killall'), 'usbwifi: wpa_supplicant not killed');
     savedOk('usbwifi');
     ok('USB Wi-Fi: staged copy, stick-dongle swap, 5 GHz HT40 AP on the dongle, results saved back to the stick');
 

@@ -205,7 +205,7 @@ if (cmd === 'jci-dialog') {
   const name = args[0];
   if (name === 'bds' && !s.bdsOff) console.log(s.bdsPid);
   else if (name === 'hostapd' && s.hostapd) console.log('2001');
-  else if (name === 'udhcpd' && s.udhcpd) console.log('2002');
+  else if (name === 'udhcpd' && s.udhcpd) console.log('2001 2002');
   else if (name === 'wpa_supplicant' && !s.wpaKilled) console.log('2003');
   else process.exit(1);
 } else if (cmd === 'hostapd') {
@@ -299,6 +299,11 @@ if (cmd === 'jci-dialog') {
   else console.log(`state=ENABLED\nnum_sta[0]=${joined ? 1 : 0}`);
 } else if (cmd === 'udhcpd') {
   const s = state(); s.udhcpd = true; save(s);
+  // The car's own server (pid 2001 below) comes first in pidof's list.
+  for (const [pid, conf] of [['2001', '/tmp/udhcpd-wlan0.conf'], ['2002', args[0]]]) {
+    fs.mkdirSync(path.join(root, 'proc', pid), { recursive: true });
+    fs.writeFileSync(path.join(root, 'proc', pid, 'cmdline'), `udhcpd\0${conf}\0`);
+  }
 } else if (cmd === 'ifconfig') {
   // 1.0.52 (WAA-FW-MR): bringing the second interface up is what makes
   // the driver change firmware; 'same' keeps the old image.
@@ -375,8 +380,12 @@ if (cmd === 'jci-dialog') {
     if (args[0] === '-I') { s.ethFirewall = true; log('eth-firewall-add', { args }); }
     if (args[0] === '-D') { s.ethFirewall = false; log('eth-firewall-delete', { args }); }
   } else {
-    if (args[0] === '-I') { s.firewall = true; log('firewall-add'); }
-    if (args[0] === '-D') { s.firewall = false; log('firewall-delete'); }
+    // Every rule that is added must be taken away again.
+    s.rules ??= [];
+    const rule = args.filter((a, i) => i > 0 && !(args[0] === '-I' && i === 2)).join(' ');
+    if (args[0] === '-I') { s.rules.unshift(rule); log('firewall-add', { rule, rules: s.rules }); }
+    if (args[0] === '-D') { const n = s.rules.indexOf(rule); if (n >= 0) s.rules.splice(n, 1); log('firewall-delete', { rule }); }
+    if (args[0] === '-I' || args[0] === '-D') s.firewall = s.rules.length > 0;
   }
   save(s);
 } else if (cmd === 'dbus-monitor') {
