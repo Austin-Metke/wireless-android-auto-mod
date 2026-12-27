@@ -41,7 +41,8 @@ node mod/test-early.mjs ROOTFS OUT/usb             # early start
 Without Mazda's files, `node mod/test-standin.mjs ARM_BUSYBOX [part ...]` runs the installer,
 startup, dongle and Open Connect tests with stand-ins for them. It needs any static 32-bit ARM
 BusyBox; an old one (1.19) is best, because the car's lacks options that newer ones have.
-It does not replace the tests above.
+It does not replace the tests above. Part `n` is every awkward moment of the change between
+the dongle and Open Connect (`n:WORDS` for some of its cases). `WAA_FULL=1` prints everything.
 
 The tests emulate the car's programs. They cannot show how the hardware behaves.
 

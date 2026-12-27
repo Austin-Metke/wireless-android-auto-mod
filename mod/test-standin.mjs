@@ -5,8 +5,8 @@
 // they fit the real firmware: test.mjs with the real rootfs stays the release
 // test.
 // Usage: node test-standin.mjs ARM_BUSYBOX [part ...]
-//   parts: a to m of "test.mjs --usbwifi-only", and resident, early, settings,
-//   hold, fast-start, open-connect. None named: all that work this way.
+//   parts: a to n of "test.mjs --usbwifi-only", and resident, early, settings,
+//   hold, wait-aapa, fast-start, open-connect. None named: all that work this way.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -104,8 +104,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   fs.writeFileSync(path.join(usb, '8821au.ko'), 'stand-in 8821au\n');
   for (const f of [...extra, 'settings.txt']) fs.copyFileSync(path.join(s.mod, f), path.join(usb, f));
   fs.appendFileSync(path.join(usb, 'PAYLOAD.SHA256'), ['8821au.ko', ...extra].map(f => `${sha(path.join(usb, f))}  ${f}\n`).join(''));
-  const own = { resident: [s.rootfs, usb], early: [s.rootfs, usb], settings: [s.rootfs], hold: [s.rootfs], 'fast-start': [s.rootfs], 'open-connect': [s.rootfs, usb] };
-  const parts = named.length ? named : [...Object.keys(own).filter(p => fs.existsSync(path.join(s.mod, `test-${p}.mjs`))), ...'cefghijklm'];
+  const own = { resident: [s.rootfs, usb], early: [s.rootfs, usb], settings: [s.rootfs], hold: [s.rootfs], 'wait-aapa': [s.rootfs], 'fast-start': [s.rootfs], 'open-connect': [s.rootfs, usb] };
+  const parts = named.length ? named : [...Object.keys(own).filter(p => fs.existsSync(path.join(s.mod, `test-${p}.mjs`))), ...'cefghijklmn'];
   // Side by side: every case has its own fake car. A few at a time, because
   // some cases check how long a step takes.
   const bad = [], queue = [...parts];
@@ -113,7 +113,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const args = own[p] ? [`test-${p}.mjs`, ...own[p]] : ['test.mjs', s.rootfs, s.launcher, '--usbwifi-only'];
     const k = spawn(process.execPath, args, { cwd: s.mod, env: { ...process.env, ...(own[p] ? {} : { WAA_TEST_PART: p }) } });
     let out = ''; for (const f of [k.stdout, k.stderr]) f.on('data', d => { out += d; });
-    k.on('close', code => { if (code) bad.push(p); console.log(`==== ${p}: ${code ? 'FAILED' : 'passed'}\n${code ? out.slice(-6000) : out.trim()}`); done(); });
+    k.on('close', code => { if (code) bad.push(p); console.log(`==== ${p}: ${code ? 'FAILED' : 'passed'}\n${code ? out.slice(process.env.WAA_FULL ? 0 : -6000) : out.trim()}`); done(); });
   });
   await Promise.all([1, 2, 3].map(async () => { while (queue.length) await run(queue.shift()); }));
   if (!process.env.WAA_KEEP) fs.rmSync(s.work, { recursive: true, force: true });

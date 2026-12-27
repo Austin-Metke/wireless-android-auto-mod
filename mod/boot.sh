@@ -43,12 +43,15 @@ early_undo() {
     rm -f "$R/tmp/waa-early/done"
     ! grep -q '^aapa=in-place$' "$R/tmp/waa-early/state" || umount -l "$R/usr/lib/libaap_interface.so" 2>/dev/null
     ! grep -q '^bds=in-place$' "$R/tmp/waa-early/state" || umount -l "$R/jci/bds/BdsConfiguration.xml" 2>/dev/null
-    # Open Connect's wireless, which early.sh has put aside: back from the next start
-    # of jciAAPA on, at the latest with the next start of the car.
-    [ ! -e "$R/tmp/waa-oc-wireless.on" ] || mv "$R/tmp/waa-oc-wireless.on" "$R/tmp/open-connect/feature/aa-wireless.on"
+    oc_back
     for f in $(sed -n 's/^\(mon\|red\)=\([0-9][0-9]*\)$/\2/p' "$R/tmp/waa-early/state"); do kill "$f" 2>/dev/null; done
+    # Taken back in good order: nothing for the next start to count.
+    rm -f "$D/early-used"
     say "early start taken back"
 }
+# Open Connect's wireless, which early.sh or a session has put aside: back from the
+# next start of jciAAPA on, at the latest with the next start of the car.
+oc_back() { [ ! -e "$R/tmp/waa-oc-wireless.on" ] || mv "$R/tmp/waa-oc-wireless.on" "$R/tmp/open-connect/feature/aa-wireless.on" 2>/dev/null; }
 num() { local v=; read -r v < "$1" 2>/dev/null; case "$v" in ''|*[!0-9]*) v=0 ;; esac; echo "$v"; }
 # One pop-up, once the screen is up, gone again after 20 s.
 notice() {
@@ -211,16 +214,18 @@ save_run() {
 # early start comes before that mark and has logged its own time.
 a=$(stat -c %Z "$R/dev/mmcblk0p2" 2>/dev/null) b=$(stat -c %Y "$R/var/run/emmc_mount.ready" 2>/dev/null)
 case "$a:$b" in *[!0-9:]*|:*|*:) [ -s "$E/state" ] || say "storage: unknown" ;; *) say "storage: $((a - b)) s after emmc_mount" ;; esac
-cycles=0
+cycles=0 loose=0
 while :; do
     n=0
-    until dongle; do
+    # Out again since early.sh: a session all the same. It sees that the dongle is
+    # gone and gives the car its own files and Open Connect its wireless back.
+    until dongle || [ -e "$E/done" ]; do
         [ "$n" = 1 ] || say "waiting for the dongle"
         n=1
         sleep "$TICK"
         current || { [ ! -d "$D" ] || say "stop: replaced"; exit 0; }
     done
-    current || exit 0
+    current || { early_undo; exit 0; }
     cycles=$((cycles + 1))
     [ "$cycles" -le 20 ] || stop "too many restarts"
     payload_ok || stop payload
@@ -264,12 +269,17 @@ while :; do
     ack=$(sed -n 's/^done_ack=//p' "$REP" 2>/dev/null | tail -n 1)
     save_run
     rm -rf "$RUN"
-    current || exit 0
+    current || { oc_back; exit 0; }
     say "ended: ${result:-none} ${ack:-none} ${recovery:-none}"
     # A fault: wait the full two minutes from the next start on.
-    [ "$ack:$recovery" = dongle-out:restored ] || ! current || slow_mark
-    case "$recovery" in restored|not-needed) ;; *) stop "stock state not confirmed" ;; esac
+    case "$ack:$recovery" in dongle-out:restored|dongle-out:not-needed) ;; *) ! current || slow_mark ;; esac
+    case "$recovery" in restored|not-needed) ;; *) oc_back; stop "stock state not confirmed" ;; esac
     # Unplugged (or a loose contact): start again when it is back. Any other
-    # end is a fault; one try per drive is enough.
-    [ "$ack" = dongle-out ] || ! dongle || stop "failed"
+    # end is a fault; one try per drive is enough. A dongle that leaves by itself
+    # while it is being set up gets three.
+    if [ "$ack" != dongle-out ]; then ! dongle || stop "failed"
+    elif [ "$good" = 0 ] && dongle; then
+        loose=$((loose + 1))
+        [ "$loose" -lt 3 ] || stop "the dongle does not stay"
+    fi
 done

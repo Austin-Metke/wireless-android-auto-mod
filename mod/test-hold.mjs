@@ -39,7 +39,7 @@ quiet_hold; echo "ack=$done_ack"; [ ! -r $D/hostapd.log ] || wc -c < $D/hostapd.
 `;
   fs.writeFileSync(path.join(dir, 't.sh'), sh);
   const { stdout: out } = await promisify(execFile)('/usr/bin/qemu-arm-static', ['-L', rootfs, path.join(rootfs, 'bin/busybox'), 'sh', path.join(dir, 't.sh')],
-    { encoding: 'utf8', timeout: 50000 });
+    { encoding: 'utf8', timeout: 200000 });
   fs.rmSync(dir, { recursive: true, force: true });
   return out;
 }

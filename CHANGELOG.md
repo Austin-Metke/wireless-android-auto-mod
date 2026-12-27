@@ -17,6 +17,12 @@ Not run in a car yet.
   stops, and UNINSTALL removes the mod and leaves that file as it is. Before, INSTALL and
   UNINSTALL could remove the other mod's lines.
 - An early start that cannot go on now puts Mazda's files back at once.
+- The dongle pulled out while the mod is still starting: the car gets its own state back after
+  a few seconds instead of up to five minutes, and the next start is not the careful, slow one.
+- Pulling the dongle just before the car is switched off no longer counts as a crash. Twice in
+  a row could turn the mod off.
+- One question that the car's services do not answer in time no longer ends the start, and the
+  waiting is no longer cut short when GPS sets the car's clock.
 - README: names both startup files that are changed.
 
 ## 1.6.6

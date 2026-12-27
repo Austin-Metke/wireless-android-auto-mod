@@ -37,8 +37,9 @@ for (const [name, out, re] of [
 const still = (fast, pid, bus) => execFileSync('/usr/bin/qemu-arm-static', ['-L', rootfs, path.join(rootfs, 'bin/busybox'), 'sh', '-c',
   `FAST=${fast} AAPA=a NEW_PID=7\nproc_pid() { echo ${pid}; }; on_bus() { return ${bus}; }\n${fn('aapa_still_up')}\naapa_still_up; echo $?`], { encoding: 'utf8' }).trim();
 assert.deepEqual([still(1, 7, 0), still(1, 8, 0), still(1, '', 0), still(1, 7, 1), still(0, 8, 1)], ['0', '1', '1', '1', '0']);
+const waitMore = src.match(/^wait_more\(\).*\n/m)[0];
 const wait = (secs, dies) => execFileSync('/usr/bin/qemu-arm-static', ['-L', rootfs, path.join(rootfs, 'bin/busybox'), 'sh', '-c',
-  `STABLE_SECS=15 READY_SECS=90 AAPA=a S=0\nsleep() { S=$((S + $1)); echo slept=$1 >&2; }; proc_pid() { [ $S -ge ${dies} ] && echo 9 || echo 7; }; on_bus() { return 0; }\n${fn('wait_aapa')}\nwait_aapa 5 ${secs} 2>&1; echo rc=$?`], { encoding: 'utf8' });
+  `STABLE_SECS=15 READY_SECS=90 AAPA=a S=0\nsleep() { S=$((S + $1)); echo slept=$1 >&2; }; proc_pid() { [ $S -ge ${dies} ] && echo 9 || echo 7; }; up_now() { echo $S; }; on_bus() { return 0; }\n${waitMore}${fn('wait_aapa')}\nwait_aapa 5 ${secs} 2>&1; echo rc=$?`], { encoding: 'utf8' });
 assert.equal(wait('', 99), 'slept=15\n7\nrc=0\n'); assert.equal(wait(3, 99), 'slept=3\n7\nrc=0\n'); assert.equal(wait(3, 2), 'slept=3\nrc=1\n');
 assert.match(src, /\nfi\nmark bds-ready\naapa_still_up \|\| \{[\s\S]{0,120}fail aapa-not-ready[^\n]*\n\}\nvideo_unlock_start/);
 assert.match(src, /\[ "\$FAST" = 1 \] && stable1=\$FAST_STABLE \|\| stable1=\$STABLE_SECS/);
@@ -86,7 +87,7 @@ sleep() { add $1; [ ! -f $SM_EVENTS ] || [ $T -lt ${started} ] || grep -q ',${st
 first_pid() { local T=$(up_now); if [ $T -ge ${dies} ]; then echo 8; elif [ $T -ge $((60 + ${back})) ]; then echo 7; else echo 5; fi; }
 sha256_of() { [ $(up_now) -ge $((60 + ${back})) ] && echo good || echo old; }; on_bus() { [ $(up_now) -ge $((60 + ${back})) ]; }
 BDS_RESTARTED=0; bds_begin() { BDS_AT=$(up_now); echo "$BDS_AT restart"; }
-${fn('sm_event')}${fn('bds_same')}${fn('wait_bds_new')}${fn('bca_kick_done')}${fn('bds_first')}${fn('bds_first_done')}
+${fn('sm_event')}${fn('bds_same')}${waitMore}${fn('wait_bds_new')}${fn('bca_kick_done')}${fn('bds_first')}${fn('bds_first_done')}
 bds_first; add 2; bds_first_done; echo "$(up_now) done"`], { encoding: 'utf8' }); } finally { fs.rmSync(d, { recursive: true }); }
 };
 assert.equal(first({ started: 68 }), '60 restart\n68 bds-back\n81 done\n', 'waits for the event, then watches BDS for 15 s in all');

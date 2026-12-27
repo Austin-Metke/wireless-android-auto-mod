@@ -810,10 +810,14 @@ ap_stop_procs() {
     [ -z "$DHCP_PID" ] || { stop_pid "$DHCP_PID" udhcpd; DHCP_PID=; }
     [ -z "$HOSTAPD_PID" ] || { stop_pid "$HOSTAPD_PID" hostapd; HOSTAPD_PID=; }
 }
+# Installed: pulled out is not a crash, so boot.sh must not count this start as one
+# if the car is switched off now.
+no_crash() { [ "$RESIDENT" = 0 ] || rm -f "$RESIDENT_DIR/attempt"; }
 # Returns 0 once the network is up again, 1 when the dongle is really gone.
 dongle_wait() {
     local n=0 off=0 limit=$RETURN_SECS tries=0
     mark dongle-lost
+    no_crash
     aa_screen_leave
     ap_stop_procs
     [ -n "$IGN_ON" ] || limit=$((RETURN_SECS + IGN_CHECK_SECS * 9))
@@ -2780,18 +2784,24 @@ restart_bds() {
     LD_LIBRARY_PATH="$WAA_ROOT/jci/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
         timeout -s KILL -t 20 "$WAA_ROOT/jci/sm/smctl" -r -n bds >/dev/null 2>&1
 }
+# READY_SECS from "from" on, by the time since power-on: the car's clock jumps
+# when GPS sets it. "n" counts the rounds, should that time not be readable.
+wait_more() { n=$((n + 1)); [ "$n" -le "$READY_SECS" ] && [ $(($(up_now) - from)) -lt "$READY_SECS" ]; }
 # Prints the new jciAAPA PID once it differs from $1, owns com.jci.aapa and
 # stays the same PID for STABLE_SECS.
 wait_aapa() {
-    local previous=$1 pid deadline
-    deadline=$(($(date +%s) + READY_SECS))
-    while [ "$(date +%s)" -lt "$deadline" ]; do
+    local previous=$1 pid n=0 from
+    from=$(up_now)
+    while wait_more; do
         pid=$(proc_pid "$AAPA")
         if [ -n "$pid" ] && [ "$pid" != "$previous" ] && on_bus com.jci.aapa; then
             sleep "${2:-$STABLE_SECS}"
-            [ "$(proc_pid "$AAPA")" = "$pid" ] && on_bus com.jci.aapa || return 1
-            printf '%s\n' "$pid"
-            return 0
+            [ "$(proc_pid "$AAPA")" = "$pid" ] || return 1
+            # One question that gets no answer in time ends nothing: asked again.
+            if on_bus com.jci.aapa; then
+                printf '%s\n' "$pid"
+                return 0
+            fi
         fi
         sleep 1
     done
@@ -2800,9 +2810,9 @@ wait_aapa() {
 # Prints the PID of the new BDS once it has read the wanted configuration and
 # is on the bus.
 wait_bds_new() {
-    local previous=$1 expected=$2 pid deadline
-    deadline=$(($(date +%s) + READY_SECS))
-    while [ "$(date +%s)" -lt "$deadline" ]; do
+    local previous=$1 expected=$2 pid n=0 from
+    from=$(up_now)
+    while wait_more; do
         pid=$(first_pid bds)
         if [ -n "$pid" ] && [ "$pid" != "$previous" ] && bds_same "$pid" "$expected"; then
             printf '%s\n' "$pid"
@@ -4411,9 +4421,29 @@ usbwifi_pre() {
     UW_PRE=1
     mark usbwifi-early-loaded
 }
+# The dongle itself, whether its driver has made an interface of it or not.
+usb_dongle() {
+    local d v p ids
+    [ -s "$USB/usb-ids.txt" ] || return 0
+    ids=" $(tr '\r\n' '  ' < "$USB/usb-ids.txt") "
+    for d in "$WAA_ROOT"/sys/bus/usb/devices/*; do
+        [ -r "$d/idVendor" ] && [ -r "$d/idProduct" ] || continue
+        read -r v < "$d/idVendor"
+        read -r p < "$d/idProduct"
+        case "$ids" in *" $v:$p "*) return 0 ;; esac
+    done
+    return 1
+}
+# Installed, before the session runs: the interface that was found is gone, or the
+# dongle has come back as another one. What failed then is not the network.
+dongle_left() {
+    [ "$RESIDENT:$USBWIFI:$UW_FLOW:$UW_UP:$done_ack" = 1:1:1:1:none ] || return 1
+    if_index
+    [ ! -e "$WAA_ROOT/sys/class/net/$IF" ] || [ "$IF_NOW" != "$IF_INDEX" ]
+}
 # Phase B: load the driver, swap the stick for the dongle, adopt its netdev.
 usbwifi_up() {
-    local i=0 rc stick_left=none found_at=none name settle=3
+    local i=0 rc stick_left=none found_at=none name settle=3 gone=0
     mark usbwifi-start
     [ "$UW_PRE" = 1 ] || usbwifi_attempt
     [ -f "$USB/$UW_KO" ] || fail usbwifi-module "The Wi-Fi dongle driver (8821au.ko) is missing."
@@ -4454,15 +4484,26 @@ usbwifi_up() {
                 popup "Stick removed.\nPlug in the Wi-Fi dongle now."
             fi
             name=$(usbwifi_iface) && { found_at=$i; break; }
+            # Installed, there is no stick to swap: out again means that the car
+            # gets its own state back now, not when the wait is over.
+            if [ "$RESIDENT" = 1 ]; then
+                if usb_dongle; then gone=0; else gone=$((gone + 1)); fi
+                [ "$gone" -le "$GONE_SECS" ] || { no_crash; done_ack=dongle-out; break; }
+            fi
             sleep 1
             i=$((i + 1))
         done
     fi
     kv usbwifi_stick_left_s "$stick_left"
     kv usbwifi_found_s "$found_at"
-    [ -n "$name" ] || fail usbwifi-no-dongle "No Wi-Fi dongle appeared.\nPlug the stick back in to save the results."
+    if [ -z "$name" ]; then
+        [ "$done_ack" = none ] || kv done_ack "$done_ack"
+        fail usbwifi-no-dongle "No Wi-Fi dongle appeared.\nPlug the stick back in to save the results."
+    fi
     IF=$name
     UW_UP=1
+    if_index
+    IF_INDEX=$IF_NOW
     IGN_ON=$(ign_read)
     kv ignition_start "${IGN_ON:-none}"
     kv usbwifi_if "$IF"
@@ -4522,6 +4563,7 @@ cleanup() {
     trap - 0
     trap ':' HUP INT TERM
     mark cleanup-start
+    ! dongle_left || { no_crash; done_ack=dongle-out; kv done_ack "$done_ack"; }
     video_unlock_stop
     touch_lockout_restore
     # First of all, and whatever happens next: Mazda's own screens.

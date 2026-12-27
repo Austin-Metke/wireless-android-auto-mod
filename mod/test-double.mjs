@@ -12,8 +12,23 @@ const dir = process.env.STEP5C_TEST_DIR;
 const root = process.env.WAA_ROOT;
 const mode = process.env.STEP5C_CASE || 'success';
 const statePath = path.join(dir, 'state.json');
-const state = () => JSON.parse(fs.readFileSync(statePath, 'utf8'));
-const save = value => fs.writeFileSync(statePath, JSON.stringify(value));
+// Many of these programs run at the same time. The file is replaced in one step,
+// so that no reader sees half of it, and a save only writes what this program has
+// changed, so that it does not take back what another one saved meanwhile.
+let seen = {};
+const state = () => { const s = fs.readFileSync(statePath, 'utf8'); seen = JSON.parse(s); return JSON.parse(s); };
+const save = value => {
+  const lock = `${statePath}.lock`, nap = new Int32Array(new SharedArrayBuffer(4));
+  for (let i = 0; ; i++) {
+    try { fs.mkdirSync(lock); break; } catch { if (i > 1000) fs.rmSync(lock, { recursive: true, force: true }); Atomics.wait(nap, 0, 0, 5); }
+  }
+  try {
+    const now = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    for (const k of new Set([...Object.keys(value), ...Object.keys(seen)])) if (JSON.stringify(value[k]) !== JSON.stringify(seen[k])) now[k] = value[k];
+    fs.writeFileSync(`${statePath}.${process.pid}`, JSON.stringify(now)); fs.renameSync(`${statePath}.${process.pid}`, statePath);
+    seen = JSON.parse(JSON.stringify(value));
+  } finally { fs.rmSync(lock, { recursive: true, force: true }); }
+};
 const log = (kind, data = {}) =>
   fs.appendFileSync(path.join(dir, 'commands.jsonl'), JSON.stringify({ kind, pid: process.pid, ...data }) + '\n');
 const lib = root && path.join(root, 'usr/lib/libaap_interface.so');
@@ -204,9 +219,9 @@ if (cmd === 'jci-dialog') {
   const s = state();
   const name = args[0];
   if (name === 'bds' && !s.bdsOff) console.log(s.bdsPid);
-  else if (name === 'hostapd' && (s.hostapd || s.ocHostapd)) console.log([...(s.ocHostapd ? ['1999'] : []), ...(s.hostapd ? ['2001'] : [])].join(' '));
-  else if (name === 'udhcpd' && s.udhcpd) console.log('2001 2002');
-  else if (name === 'wpa_supplicant' && !s.wpaKilled) console.log('2003');
+  else if (name === 'hostapd' && (s.hostapd || s.ocHostapd)) console.log([...(s.ocHostapd ? ['5001999'] : []), ...(s.hostapd ? ['5002001'] : [])].join(' '));
+  else if (name === 'udhcpd' && s.udhcpd) console.log('5002001 5002002');
+  else if (name === 'wpa_supplicant' && !s.wpaKilled) console.log('5002003');
   else process.exit(1);
 } else if (cmd === 'hostapd') {
   const s = state(); s.hostapd = true; save(s);
@@ -299,8 +314,8 @@ if (cmd === 'jci-dialog') {
   else console.log(`state=ENABLED\nnum_sta[0]=${joined ? 1 : 0}`);
 } else if (cmd === 'udhcpd') {
   const s = state(); s.udhcpd = true; save(s);
-  // The car's own server (pid 2001 below) comes first in pidof's list.
-  for (const [pid, conf] of [['2001', '/tmp/udhcpd-wlan0.conf'], ['2002', args[0]]]) {
+  // The car's own server (pid 5002001 below; no real process can have these numbers, and the scripts send signals to them) comes first in pidof's list.
+  for (const [pid, conf] of [['5002001', '/tmp/udhcpd-wlan0.conf'], ['5002002', args[0]]]) {
     fs.mkdirSync(path.join(root, 'proc', pid), { recursive: true });
     fs.writeFileSync(path.join(root, 'proc', pid, 'cmdline'), `udhcpd\0${conf}\0`);
   }

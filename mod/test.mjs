@@ -60,6 +60,12 @@ for (const name of ['jci-dialog', 'ps', 'pidof', 'hostapd', 'hostapd_cli', 'udhc
 const { DBUS_SESSION_BUS_ADDRESS: _ignored, LD_LIBRARY_PATH: _ld, ...hostEnv } = process.env;
 const digest = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+// state.json of a fake car, with the same lock as test-double.mjs.
+const setState = (file, o) => {
+  const lock = `${file}.lock`, nap = new Int32Array(new SharedArrayBuffer(4));
+  for (let i = 0; ; i++) { try { fs.mkdirSync(lock); break; } catch { if (i > 1000) fs.rmSync(lock, { recursive: true, force: true }); Atomics.wait(nap, 0, 0, 5); } }
+  try { fs.writeFileSync(`${file}.new`, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), ...o })); fs.renameSync(`${file}.new`, file); } finally { fs.rmSync(lock, { recursive: true, force: true }); }
+};
 const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const undefinedNames = file => execFileSync('readelf', ['--dyn-syms', '-W', file], { encoding: 'utf8' })
   .split('\n').map(line => line.trim().split(/\s+/))
@@ -926,7 +932,9 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     }
     const dialogs = commands.filter(command => command.kind === 'dialog-open');
     if (!usbWifi?.resident) assert.ok(dialogs.length && alive(dialogs.at(-1).pid), `${mode}: final dialog missing`);
-    for (const command of dialogs) if (alive(command.pid)) process.kill(command.pid, 'SIGTERM');
+    // By now another process may have the number of a dialog that is long gone.
+    const mine = pid => { try { return fs.readFileSync(`/proc/${pid}/environ`, 'latin1').includes(`STEP5C_TEST_DIR=${dir}\0`); } catch { return false; } };
+    for (const command of dialogs) if (mine(command.pid)) process.kill(command.pid, 'SIGTERM');
     ok(mode);
     return report;
   }
@@ -1130,7 +1138,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     // early.sh is there before Mazda starts BDS and jciAAPA.
     const early = (how, act) => resident(async c => {
       const { root, D } = c, F = path.join(root, 'tmp/smevents.txt'), st = () => JSON.parse(fs.readFileSync(path.join(root, '../state.json'), 'utf8')), up = v => fs.writeFileSync(path.join(root, 'proc/uptime'), `${v}.10 9.0\n`);
-      const set = o => fs.writeFileSync(path.join(root, '../state.json'), JSON.stringify({ ...st(), ...o }));
+      const set = o => setState(path.join(root, '../state.json'), o);
       c.plug(); await c.until(() => fs.existsSync(`${D}/try`), 'armed'); assert.ok(fs.existsSync(`${D}/kit/KIT.SHA256`));
       assert.deepEqual(fs.readdirSync(`${D}/kit`).filter(f => !/^touch/.test(f)).sort(), ['BdsConfiguration.xml', 'KIT.SHA256', ...(how === 'mixed' ? [] : ['attributes.xml', 'attributes_ucp.xml']), 'bds.stock.xml', 'libaap_interface.real.so', 'libaap_interface.so']);
       c.unplug(); await c.until(() => c.ends().length === 1, 'end of the first drive'); c.kill();
@@ -1180,7 +1188,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
       const theirs = stock.replace('enableRoleSwitch="false"', 'enableRoleSwitch="true"').replace(/^( *<\/serviceConfiguration>)$/m, '       <serialPort id="15" name="Android Auto Wireless" noOfInstances="1" critical="false" enabled="true" uuidServer="4DE17A0052CB11E6BDF40800200C9A66" uuidClient="4DE17A0052CB11E6BDF40800200C9A66" writeDelay="3"/>\n$1');
       assert.notEqual(theirs, stock); assert.match(theirs, /RoleSwitch="true"/);
       const put = s => { for (const f of [target, path.join(c.root, '../stock-bds.xml')]) fs.writeFileSync(f, s); };
-      const state = path.join(c.root, '../state.json'), set = o => fs.writeFileSync(state, JSON.stringify({ ...JSON.parse(fs.readFileSync(state, 'utf8')), ...o }));
+      const state = path.join(c.root, '../state.json'), set = o => setState(state, o);
       fs.mkdirSync(feature, { recursive: true }); fs.writeFileSync(path.join(feature, 'aa-wireless.on'), '1\n'); put(theirs); set(extra);
       const flag = () => fs.existsSync(path.join(feature, 'aa-wireless.on'));
       return { flag, set, feature, state: () => JSON.parse(fs.readFileSync(state, 'utf8')), theirs: () => fs.readFileSync(target, 'utf8') === theirs,
@@ -1231,6 +1239,8 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     has(r, ['early_aapa=1', 'early_bds=1', 'bds_base=open-connect', 'open_connect_ap=carplay', 'restart_order=none', 'restart1=not-needed', 'open_connect_back=yes', 'result=complete', 'recovery=restored'], 'usbwifi-oc-early');
     ok('Open Connect\'s wireless on and the dongle in from the start: taken over before Mazda starts Android Auto, nothing restarted');
     }
+    // Every awkward moment of the switch: test-oc-switch.mjs.
+    if (/^n/.test(process.env.WAA_TEST_PART || '')) await (await import('./test-oc-switch.mjs')).run({ runCase, rEnv, setState, qemu, rootfs, bb, only: process.env.WAA_TEST_PART.slice(2) });
     if (part('i')) {
     r = await runCase('usbwifi-early-net', { testCase: 'success', runDir: '1', restartsAapa: 3, restartsBds: 3, env: rEnv,
       usbWifi: { settings: 'touch = driving\nlogs = on\n', resident: early('in place', async c => {

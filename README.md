@@ -192,8 +192,9 @@ dongle, and the dongle decides:
   is on. This mod does nothing.
 
 Best plug it in or leave it out before you start the car. You can also change during a
-drive: Android Auto stops for a minute or two and then comes back the other way. The first
-drive after INSTALL starts on the built-in Wi-Fi and then changes to the dongle.
+drive: Android Auto stops and then comes back the other way. After you pull the dongle that
+takes about three minutes, because the mod first waits two minutes in case it comes back. The
+first drive after INSTALL starts on the built-in Wi-Fi and then changes to the dongle.
 
 This was tested on a simulated car with Open Connect 0.3.0-dev.40, not in a real one yet.
 With Open Connect's **Wireless CarPlay** on it should work too, but that is the least tested.
