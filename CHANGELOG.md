@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+Not run in a car yet.
+
+- Works next to Mazda Open Connect while its wireless Android Auto and wireless CarPlay
+  are off. Before, every tap reached the phone twice when both mods had touch on, and
+  Open Connect's directions for the head-up display were lost.
+- With Open Connect's own wireless on, this mod now stays out and says so once. Before,
+  every start ended in an error.
+- The dongle's network accepts only DHCP and Android Auto, and IPv6 is off on it, as it
+  is on the car's own Wi-Fi.
+- The car's own Wi-Fi connection is no longer ended when the mod starts.
+- The mod stops only its own DHCP server, never another one that is running.
+- A startup file with lines of another mod is never overwritten. INSTALL says why it
+  stops, and UNINSTALL removes the mod and leaves that file as it is. Before, INSTALL and
+  UNINSTALL could remove the other mod's lines.
+- An early start that cannot go on now puts Mazda's files back at once.
+- README: names both startup files that are changed.
+
 ## 1.6.6
 
 - Faster start: the check that the car's Bluetooth service has been stable for 15
