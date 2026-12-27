@@ -1,8 +1,13 @@
 # Wireless Android Auto Mod for Mazda Connect
 
-Wireless Android Auto for the Mazda Connect head unit. Install it once from a USB
+Wireless Android Auto for the Mazda Connect head unit (CMU). Install it once from a USB
 stick, leave a small USB Wi-Fi dongle plugged in, and Android Auto connects by
-itself every time you start the car. You can uninstall it at any time.
+itself every time you start the car. No wireless Android Auto adapter box needed.
+You can uninstall it at any time.
+
+It is for Mazda cars with the first-generation Mazda Connect infotainment system, such
+as the CX-5, Mazda3, Mazda6, CX-3, CX-9 and MX-5 Miata, if they run firmware 74.00.324A.
+So far it has only been run on a 2016 Mazda CX-5. See [FAQ](#faq).
 
 - Installs once. No USB stick needed afterwards.
 - Wireless video and sound over 5 GHz Wi-Fi, with 2.4 GHz as the fallback
@@ -132,6 +137,48 @@ The mod keeps logs small and writes none when the car has less than 50 MB free.
 To copy the logs to the stick, insert it and choose **SAVE LOGS**. Read them before you
 share them.
 **Never share the `.cred` files:** they hold your Wi-Fi names and passwords.
+
+## FAQ
+
+### Can I get wireless Android Auto in my Mazda?
+
+Yes, if your car has Mazda Connect with firmware 74.00.324A (**Settings > System >
+About**). This mod adds it with a USB Wi-Fi dongle and Mazda's own Android Auto
+service. See [What you need](#what-you-need).
+
+### Which Mazda models work?
+
+Any Mazda with first-generation Mazda Connect on firmware 74.00.324A should work, for
+example the CX-5, Mazda3, Mazda6, CX-3, CX-9 and MX-5 Miata. It has only been run on a
+2016 CX-5. If you try it in another car, please open an issue and say how it went.
+The newer Mazda Connect in the 2019 Mazda3 and later models is a different system and
+does not work.
+
+### Do I need a wireless Android Auto adapter?
+
+No. Adapters such as AAWireless or the Motorola MA1 sit between the phone and the car.
+This mod needs only a plain USB Wi-Fi dongle with a Realtek RTL8811AU or RTL8821AU chip.
+The car itself runs the Wi-Fi network.
+
+### Does it do Apple CarPlay?
+
+No. Only Android Auto.
+
+### Can I undo it?
+
+Yes. **UNINSTALL** puts the two original system files back and deletes the mod. See
+[Uninstall](#uninstall).
+
+### Does it work outside the United States?
+
+The dongle uses US Wi-Fi channels, so the mod is for use in the United States.
+
+### How is it different from Mazda Open Connect?
+
+[Mazda Open Connect](https://github.com/aeharding/open-connect) is a separate project
+by aeharding. It needs no dongle, but it was archived on 12 December 2026 and is no
+longer updated. This mod is still maintained, runs day to day in my car and gets
+regular [releases](https://github.com/Austin-Metke/wireless-android-auto-mod/releases).
 
 ## How it works
 
