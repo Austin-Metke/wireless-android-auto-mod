@@ -108,7 +108,7 @@ try {
   ok('CMU shell syntax; reproducible package and shim; pinned launcher');
 
   // The early-start parts e to h leave these to the other parts.
-  if (!/^[e-j]$/.test(process.env.WAA_TEST_PART || '')) {
+  if (!/^[e-m]$/.test(process.env.WAA_TEST_PART || '')) {
   execFileSync(process.execPath, [path.join(here, 'test-resident.mjs'), rootfs, path.join(work, 'package/usb')], { stdio: 'inherit' });
   execFileSync(process.execPath, [path.join(here, 'test-early.mjs'), rootfs, path.join(work, 'package/usb')], { stdio: 'inherit' });
   ok('installer, boot supervisor, early start and uninstaller on a fake car tree');
@@ -868,6 +868,9 @@ unsigned waa_t_start(unsigned h, unsigned si) {
         ['ap-stopped', 'unmounted'],
         ['unmounted', 'restore-restart-sent']);
       if (restartsBds > 0 && restored) pairs.push(['session-settled', 'bds-restored']);
+      // Ended before the network and our library: only the way back counts.
+      if (at('oc-taken') >= 0 && at('ap-ready') < 0) pairs.splice(0, pairs.length, ['oc-take', 'oc-taken'], ['oc-taken', 'cleanup-start'],
+        ['cleanup-start', 'restore-restart-sent'], ['restore-restart-sent', 'restore-ready'], ['restore-ready', 'bds-restored']);
       for (const [a, b] of pairs)
         assert.ok(at(a) >= 0 && at(a) < at(b), `${mode}: ${a} before ${b} in:\n${marks}`);
     }
@@ -917,7 +920,8 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     assert.ok(!commands.some(command => command.kind === 'listener-forbidden'), `${mode}: TCP listener started`);
     const restarts = commands.filter(command => command.kind === 'restart-aapa');
     if (restartsAapa) {
-      assert.equal(restarts[0].bound, true, `${mode}: first restart must run on the shim`);
+      // Open Connect's wireless has to leave jciAAPA before anything else.
+      assert.ok(restarts[0].bound === true || restarts[0].oc === false, `${mode}: first restart must run on the shim`);
       assert.equal(restarts.at(-1).bound, false, `${mode}: restore restart must run on the stock path`);
     }
     const dialogs = commands.filter(command => command.kind === 'dialog-open');
@@ -942,7 +946,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     };
 
     const lvdsWord = m => fs.readFileSync(caseFile(m, 'root/proc/3390/mem')).readUInt32LE(0x584cc);
-    // WAA_TEST_PART=a to j runs one part, so that the parts can run side by side.
+    // WAA_TEST_PART=a to m runs one part, so that the parts can run side by side.
     const part = p => !process.env.WAA_TEST_PART || process.env.WAA_TEST_PART === p;
     let r;
     if (part('a')) {
@@ -1148,7 +1152,7 @@ unsigned waa_t_start(unsigned h, unsigned si) {
       const wifi = () => { fs.appendFileSync(F, '303,start_wifi,SM_SVC_CMD_STARTED,42.112\n'); up(43); }, running = () => { fs.appendFileSync(F, 'Not available,ServiceManager,SM_SERVER_CMD_RUNNING,57.252\n'); up(58); };
       const E = () => c.read(path.join(root, 'tmp/waa-early/state')), n0 = st();
       const go = () => { c.plug(); c.start('early.sh', { WAA_EARLY_MON_US: '300000' }); };
-      try { await act({ ...c, st, up, startBds, startAapa, wifi, running, go, E, n0 }); up(120); if (!/RUNNING/.test(c.read(F))) running(); up(120); c.unplug(); await c.until(() => c.ends().length === 2, 'end'); } finally { server.close(); }
+      try { const after = await act({ ...c, st, up, startBds, startAapa, wifi, running, go, E, n0 }); up(120); if (!/RUNNING/.test(c.read(F))) running(); up(120); c.unplug(); await c.until(() => c.ends().length === 2, 'end'); after?.(); } finally { server.close(); }
       for (const [, name, pid] of c.read(path.join(root, 'tmp/waa-early/state')).matchAll(/^(mon|red)=([0-9]+)$/gm)) assert.ok(!fs.existsSync(`/proc/${pid}`), `${how}: ${name} of the early start still runs`);
       assert.equal(c.ends()[1], 'ended: complete dongle-out restored'); assert.ok(fs.existsSync(`${D}/try`), `${how}: armed again`); assert.ok(!fs.existsSync(`${D}/early-used`));
     });
@@ -1169,6 +1173,64 @@ unsigned waa_t_start(unsigned h, unsigned si) {
     const W0 = c => path.join(c.root, 'sys/class/net/wlan0'), away = c => fs.renameSync(W0(c), `${W0(c)}.away`.replace('class/net', '')), back = c => fs.renameSync(`${W0(c)}.away`.replace('class/net', ''), W0(c));
     const network = c => fs.appendFileSync(path.join(c.root, 'tmp/smevents.txt'), '300,start_network,SM_SVC_CMD_STARTED,32.501\n');
     const loads = n => caseCmds(n).filter(x => x.kind === 'module-load' && /^(compat|cfg80211|8821au)$/.test(x.module));
+    // Open Connect's wireless Android Auto is on: the built-in radio without the
+    // dongle, this mod with it, in both directions and in one drive.
+    const ocOn = (c, extra = {}) => {
+      const feature = path.join(c.root, 'tmp/open-connect/feature'), target = path.join(c.root, 'jci/bds/BdsConfiguration.xml'), stock = fs.readFileSync(target, 'utf8');
+      const theirs = stock.replace('enableRoleSwitch="false"', 'enableRoleSwitch="true"').replace(/^( *<\/serviceConfiguration>)$/m, '       <serialPort id="15" name="Android Auto Wireless" noOfInstances="1" critical="false" enabled="true" uuidServer="4DE17A0052CB11E6BDF40800200C9A66" uuidClient="4DE17A0052CB11E6BDF40800200C9A66" writeDelay="3"/>\n$1');
+      assert.notEqual(theirs, stock); assert.match(theirs, /RoleSwitch="true"/);
+      const put = s => { for (const f of [target, path.join(c.root, '../stock-bds.xml')]) fs.writeFileSync(f, s); };
+      const state = path.join(c.root, '../state.json'), set = o => fs.writeFileSync(state, JSON.stringify({ ...JSON.parse(fs.readFileSync(state, 'utf8')), ...o }));
+      fs.mkdirSync(feature, { recursive: true }); fs.writeFileSync(path.join(feature, 'aa-wireless.on'), '1\n'); put(theirs); set(extra);
+      const flag = () => fs.existsSync(path.join(feature, 'aa-wireless.on'));
+      return { flag, set, feature, state: () => JSON.parse(fs.readFileSync(state, 'utf8')), theirs: () => fs.readFileSync(target, 'utf8') === theirs,
+        off: () => { fs.rmSync(path.join(c.root, 'tmp/open-connect'), { recursive: true }); put(stock); set({ ocHostapd: false }); } };
+    };
+    const order = m => caseCmds(m).filter(x => /^(restart-|builtin-wifi-off|dongle-ap)/.test(x.kind)).map(x => x.kind.replace('restart-', '') + (x.kind === 'restart-aapa' ? `:${x.bound ? 'ours' : 'stock'}:${x.oc ? 'oc-wireless' : 'no-oc-wireless'}` : ''));
+    if (part('k')) {
+    r = await runCase('usbwifi-oc-switch', { testCase: 'success', runDir: '1', restartsAapa: 6, restartsBds: 4, env: rEnv,
+      usbWifi: { settings: 'touch = off\nlogs = on\n', resident: resident(async c => {
+        const oc = ocOn(c, { ocHostapd: true }); fs.copyFileSync(path.join(c.root, 'jci/bds/BdsConfiguration.xml'), path.join(c.root, 'tmp/BdsConfiguration.xml'));
+        await pause(2500); assert.ok(oc.flag() && oc.state().ocHostapd && !caseCmds('usbwifi-oc-switch').some(x => /^restart-/.test(x.kind)), 'no dongle: Open Connect is left alone');
+        assert.equal(c.read(path.join(c.root, 'tmp/waa-usb/WAA-STEP5C-RUN1/marks.txt')), '');
+        for (const n of [1, 2]) {
+          c.plug(); await c.until(() => c.marks().includes(' viewing-start\n'), `on the dongle ${n}`);
+          assert.ok(!oc.flag() && !oc.state().ocHostapd, 'its wireless is off meanwhile');
+          c.unplug(); await c.until(() => c.ends().length === n, `end ${n}`);
+          assert.ok(oc.flag() && oc.theirs() && oc.state().ocHostapd, 'and back afterwards'); assert.ok(!fs.existsSync(path.join(c.root, 'tmp/waa-oc-wireless.on')));
+        }
+        assert.deepEqual(c.ends(), Array(2).fill('ended: complete dongle-out restored'));
+        const kit = path.join(c.D, 'kit'); assert.equal(digest(path.join(kit, 'bds.stock.xml')), digest(path.join(rootfs, 'jci/bds/BdsConfiguration.xml')), 'the kit holds the car\'s own settings');
+        assert.match(fs.readFileSync(path.join(kit, 'BdsConfiguration.xml'), 'utf8'), /RoleSwitch="false"[\s\S]*name="AA"/); oc.off();
+      }) } });
+    has(r, ['open_connect=taken-over', 'open_connect_ap=off', 'bds_base=open-connect', 'open_connect_back=yes', 'result=complete', 'recovery=restored'], 'usbwifi-oc-switch');
+    assert.deepEqual(order('usbwifi-oc-switch').filter(x => x !== 'bca'), Array(2).fill(['aapa:stock:no-oc-wireless', 'builtin-wifi-off', 'dongle-ap', 'bds', 'aapa:ours:no-oc-wireless', 'aapa:stock:oc-wireless', 'bds']).flat());
+    ok('Open Connect\'s built-in Wi-Fi without the dongle, this mod with it: both ways, twice in one drive');
+    }
+    if (part('m')) {
+    // A dongle whose driver does not start: Open Connect gets the wireless back.
+    r = await runCase('usbwifi-oc-fail', { testCase: 'success', runDir: '1', expected: 'usbwifi-module', restartsAapa: 2, restartsBds: 1, env: rEnv,
+      usbWifi: { insmod: 'fail', settings: 'touch = off\nlogs = on\n', resident: resident(async c => {
+        const oc = ocOn(c, { ocHostapd: true }); fs.copyFileSync(path.join(c.root, 'jci/bds/BdsConfiguration.xml'), path.join(c.root, 'tmp/BdsConfiguration.xml'));
+        c.plug(); await c.until(() => c.ends().length === 1, 'end'); assert.match(c.ends()[0], /^ended: usbwifi-module \S+ restored$/);
+        assert.ok(oc.flag() && oc.theirs() && oc.state().ocHostapd, 'Open Connect runs again'); c.unplug(); oc.off();
+      }) } });
+    has(r, ['open_connect=taken-over', 'open_connect_back=yes', 'recovery=restored'], 'usbwifi-oc-fail');
+    ok('Open Connect is on and the dongle does not start: its wireless comes back in the same drive');
+    }
+    if (part('l')) {
+    r = await runCase('usbwifi-oc-early', { testCase: 'success', runDir: '1', restartsAapa: 3, restartsBds: 3, env: rEnv,
+      usbWifi: { settings: 'touch = driving\nlogs = on\n', resident: early('in place', async c => {
+        const oc = ocOn(c); fs.writeFileSync(path.join(oc.feature, 'wireless.on'), '1\n'); oc.set({ ocHostapd: true });
+        c.go(); await c.until(() => /aapa=in-place/.test(c.E()), 'our library in place'); assert.match(c.E(), /^bds=open-connect$/m); assert.match(c.E(), /^oc=taken$/m); assert.ok(!oc.flag());
+        c.startBds(); await pause(500); c.startAapa(); c.wifi(); await c.until(() => c.marks().includes(' viewing-start\n'), 'connected before Mazda has finished starting');
+        assert.deepEqual([c.st().restartsAapa, c.st().restartsBds], [c.n0.restartsAapa, c.n0.restartsBds], 'nothing restarted'); assert.ok(oc.state().ocHostapd, 'its wireless CarPlay keeps its network');
+        c.running(); await c.until(() => /running/.test(c.read(`${c.D}/boot.log`).split('early 1').pop()), 'counted as a good start'); await c.until(() => fs.existsSync(`${c.D}/try`), 'armed again');
+        return () => { assert.ok(oc.flag() && oc.theirs(), 'back to Open Connect'); assert.equal(order('usbwifi-oc-early').slice(-2).join(), 'aapa:stock:oc-wireless,bds'); oc.off(); };
+      }) } });
+    has(r, ['early_aapa=1', 'early_bds=1', 'bds_base=open-connect', 'open_connect_ap=carplay', 'restart_order=none', 'restart1=not-needed', 'open_connect_back=yes', 'result=complete', 'recovery=restored'], 'usbwifi-oc-early');
+    ok('Open Connect\'s wireless on and the dongle in from the start: taken over before Mazda starts Android Auto, nothing restarted');
+    }
     if (part('i')) {
     r = await runCase('usbwifi-early-net', { testCase: 'success', runDir: '1', restartsAapa: 3, restartsBds: 3, env: rEnv,
       usbWifi: { settings: 'touch = driving\nlogs = on\n', resident: early('in place', async c => {

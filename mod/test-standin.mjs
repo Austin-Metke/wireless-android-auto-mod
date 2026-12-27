@@ -5,7 +5,7 @@
 // they fit the real firmware: test.mjs with the real rootfs stays the release
 // test.
 // Usage: node test-standin.mjs ARM_BUSYBOX [part ...]
-//   parts: a to j of "test.mjs --usbwifi-only", and resident, early, settings,
+//   parts: a to m of "test.mjs --usbwifi-only", and resident, early, settings,
 //   hold, fast-start, open-connect. None named: all that work this way.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -62,7 +62,7 @@ export function standin(busybox) {
   put('jci/aapa/blmjciaapa.so', 'stand-in blmjciaapa\n');
   put('jci/lvds/lvds_service', 'stand-in lvds_service\n');
   for (const f of ['bds/bds', 'lib/libjcibds-interface-common.so', 'lib/libjcibds-interface-dbus.so', 'lib/libjcibdsdbusservice.so']) put(`jci/${f}`, `stand-in ${f}\n`);
-  put('jci/bds/BdsConfiguration.xml', '<bds>\n    <serviceConfiguration>\n    </serviceConfiguration>\n</bds>\n');
+  put('jci/bds/BdsConfiguration.xml', '<bds>\n    <gap enableRoleSwitch="false"/>\n    <serviceConfiguration>\n    </serviceConfiguration>\n</bds>\n');
   const attr = ['aap_system_attributes.xml', 'aap_system_attributes_UCP.xml'].map((f, i) => put(`etc/${f}`, xml(i === 1)));
 
   // The pins: only the copy is changed.
@@ -85,7 +85,7 @@ export function standin(busybox) {
   // openssl only makes digests here: the computer's own does.
   edit('test.mjs', ["wrapper('openssl', path.join(rootfs, 'usr/bin/openssl'));", "fs.symlinkSync('/usr/bin/openssl', path.join(bin, 'openssl'));"],
     // Run below, on the completed package; voice-tail needs the real program.
-    ["if (!/^[e-j]$/.test(process.env.WAA_TEST_PART || '')) {", 'if (false) {']);
+    ["if (!/^[e-m]$/.test(process.env.WAA_TEST_PART || '')) {", 'if (false) {']);
   edit('test-fast-start.mjs', ["${'/usr/bin/qemu-arm-static'} -L ${rootfs} ${rootfs}/usr/bin/openssl", '/usr/bin/openssl']);
   edit('test-double.mjs', ['#!/usr/bin/node\n', `#!${process.execPath}\n`]);
   return { work, mod, rootfs, launcher: path.join(work, 'launcher') };
@@ -105,7 +105,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   for (const f of [...extra, 'settings.txt']) fs.copyFileSync(path.join(s.mod, f), path.join(usb, f));
   fs.appendFileSync(path.join(usb, 'PAYLOAD.SHA256'), ['8821au.ko', ...extra].map(f => `${sha(path.join(usb, f))}  ${f}\n`).join(''));
   const own = { resident: [s.rootfs, usb], early: [s.rootfs, usb], settings: [s.rootfs], hold: [s.rootfs], 'fast-start': [s.rootfs], 'open-connect': [s.rootfs, usb] };
-  const parts = named.length ? named : [...Object.keys(own).filter(p => fs.existsSync(path.join(s.mod, `test-${p}.mjs`))), ...'cefghij'];
+  const parts = named.length ? named : [...Object.keys(own).filter(p => fs.existsSync(path.join(s.mod, `test-${p}.mjs`))), ...'cefghijklm'];
   // Side by side: every case has its own fake car. A few at a time, because
   // some cases check how long a step takes.
   const bad = [], queue = [...parts];

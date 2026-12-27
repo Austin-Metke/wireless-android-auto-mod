@@ -4,11 +4,11 @@
 
 Not run in a car yet.
 
-- Works next to Mazda Open Connect while its wireless Android Auto and wireless CarPlay
-  are off. Before, every tap reached the phone twice when both mods had touch on, and
-  Open Connect's directions for the head-up display were lost.
-- With Open Connect's own wireless on, this mod now stays out and says so once. Before,
-  every start ended in an error.
+- Works next to Mazda Open Connect. With its wireless Android Auto on, the dongle decides:
+  plugged in, this mod runs on the dongle; without it, Open Connect runs on the car's
+  built-in Wi-Fi. It can change during a drive. Before, every start ended in an error.
+- With touch on in both mods every tap reached the phone twice, and Open Connect's
+  directions for the head-up display were lost. Now there is one tap, and the directions stay.
 - The dongle's network accepts only DHCP and Android Auto, and IPv6 is off on it, as it
   is on the car's own Wi-Fi.
 - The car's own Wi-Fi connection is no longer ended when the mod starts.

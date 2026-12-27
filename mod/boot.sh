@@ -43,6 +43,9 @@ early_undo() {
     rm -f "$R/tmp/waa-early/done"
     ! grep -q '^aapa=in-place$' "$R/tmp/waa-early/state" || umount -l "$R/usr/lib/libaap_interface.so" 2>/dev/null
     ! grep -q '^bds=in-place$' "$R/tmp/waa-early/state" || umount -l "$R/jci/bds/BdsConfiguration.xml" 2>/dev/null
+    # Open Connect's wireless, which early.sh has put aside: back from the next start
+    # of jciAAPA on, at the latest with the next start of the car.
+    [ ! -e "$R/tmp/waa-oc-wireless.on" ] || mv "$R/tmp/waa-oc-wireless.on" "$R/tmp/open-connect/feature/aa-wireless.on"
     for f in $(sed -n 's/^\(mon\|red\)=\([0-9][0-9]*\)$/\2/p' "$R/tmp/waa-early/state"); do kill "$f" 2>/dev/null; done
     say "early start taken back"
 }
@@ -71,18 +74,6 @@ elif [ -s "$CRASH/last.txt" ]; then
     mv "$CRASH/last.txt" "$D/logs/session-1.txt"
 fi
 [ ! -e "$D/disabled" ] || stop disabled
-# Open Connect's wireless Android Auto and CarPlay need the same Bluetooth service
-# and hotspot programs. It writes these two files in RAM before any service starts.
-# Not a fault: nothing is counted, and it is said once, until that has changed.
-if [ -e "$R/tmp/open-connect/feature/aa-wireless.on" ] || [ -e "$R/tmp/open-connect/feature/wireless.on" ]; then
-    if [ ! -e "$D/oc-told" ]; then
-        : > "$D/oc-told"
-        sync
-        notice "Wireless Android Auto Mod does not start:\nOpen Connect's wireless Android Auto or CarPlay is on.\nOnly one wireless mod can run at a time."
-    fi
-    stop "open connect wireless"
-fi
-rm -f "$D/oc-told"
 
 # --- Did the last start crash the car? ---
 # install-patches.sh writes "attempt" just before the driver loads; it is

@@ -184,16 +184,25 @@ regular [releases](https://github.com/Austin-Metke/wireless-android-auto-mod/rel
 
 ### Can I use it together with Mazda Open Connect?
 
-Yes, as long as Open Connect's own **Wireless Android Auto** and **Wireless CarPlay** are
-off. This was tested on a simulated car with Open Connect 0.3.0-dev.40, not in a real one.
+Yes. Open Connect does wireless Android Auto on the car's built-in Wi-Fi, this mod on the
+dongle, and the dongle decides:
 
-- **Only one wireless mod can run.** If either of those two is on, this mod does not start
-  and tells you once.
+- **Dongle plugged in:** this mod runs, on the dongle's 5 GHz Wi-Fi.
+- **No dongle:** Open Connect runs, on the built-in Wi-Fi, if its **Wireless Android Auto**
+  is on. This mod does nothing.
+
+Best plug it in or leave it out before you start the car. You can also change during a
+drive: Android Auto stops for a minute or two and then comes back the other way. The first
+drive after INSTALL starts on the built-in Wi-Fi and then changes to the dongle.
+
+This was tested on a simulated car with Open Connect 0.3.0-dev.40, not in a real one yet.
+With Open Connect's **Wireless CarPlay** on it should work too, but that is the least tested.
+
 - **Touch:** when Open Connect's **Android Auto touchscreen** is on (its default), it
   handles touch, and its settings decide when touch works. `touch` in `settings.txt` then
   does nothing. Turn it off there to use this mod's setting.
 - **Unplug the dongle, wait a few minutes and only then** install, update or change the
-  settings of Open Connect. It checks a car file that this mod covers while it runs, and
+  settings of Open Connect. It checks car files that this mod covers while it runs, and
   refuses if it finds the mod's version.
 - **Use two USB sticks.** Both mods start from files at the top of the stick.
 - You can install and remove them in any order.

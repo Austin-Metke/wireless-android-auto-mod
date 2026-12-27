@@ -204,7 +204,7 @@ if (cmd === 'jci-dialog') {
   const s = state();
   const name = args[0];
   if (name === 'bds' && !s.bdsOff) console.log(s.bdsPid);
-  else if (name === 'hostapd' && s.hostapd) console.log('2001');
+  else if (name === 'hostapd' && (s.hostapd || s.ocHostapd)) console.log([...(s.ocHostapd ? ['1999'] : []), ...(s.hostapd ? ['2001'] : [])].join(' '));
   else if (name === 'udhcpd' && s.udhcpd) console.log('2001 2002');
   else if (name === 'wpa_supplicant' && !s.wpaKilled) console.log('2003');
   else process.exit(1);
@@ -432,6 +432,11 @@ if (cmd === 'jci-dialog') {
     assert.deepEqual(args, ['--session', '--print-reply', '--reply-timeout=2000', '--dest=com.jci.AAPVIDEO', '/com/jci/AAPVIDEO', 'com.jci.AAPVIDEO.NotifyEnable']);
     assert.equal(process.env.DBUS_SESSION_BUS_ADDRESS, 'unix:path=/tmp/dbus_hmi_socket');
     log('video-unlock', {});
+  } else if (args.includes('com.jci.blm_nms.WIFI_SetMode')) {
+    // The built-in radio's network, off. Only this exact call counts.
+    assert.deepEqual(args, ['--session', '--type=method_call', '--dest=com.jci.blm_nms', '/com/jci/blm_nms', 'com.jci.blm_nms.WIFI_SetMode', 'int32:100', 'int32:0']);
+    assert.equal(process.env.DBUS_SESSION_BUS_ADDRESS, 'unix:path=/tmp/dbus_service_socket');
+    log('builtin-wifi-off'); s.ocHostapd = false; save(s);
   } else if (args.includes('com.jci.aapa.MDSettingModeData')) {
     log('hmi-mode', {
       dest: args.includes('--dest=com.jci.aapa'),
@@ -542,6 +547,9 @@ if (cmd === 'jci-dialog') {
     fs.appendFileSync(path.join(root, 'tmp/smevents.txt'), `1,jciBCA,SM_SVC_CMD_STOPPED,${up}\n2,jciBCA,SM_SVC_CMD_STARTED,${up}\n`);
   } else {
     s.restartsAapa++;
+    // Open Connect's library in jciAAPA: on with its flag, and then its network too.
+    const oc = fs.existsSync(path.join(root, 'tmp/open-connect')) ? fs.existsSync(path.join(root, 'tmp/open-connect/feature/aa-wireless.on')) : undefined;
+    if (oc) s.ocHostapd = true;
     const first = s.restartsAapa === 1;
     if (mode === 'restart-hang' && first) {
       // The car run-4 case: smctl itself stalls until the timeout, before
@@ -624,7 +632,7 @@ if (cmd === 'jci-dialog') {
           { detached: true, stdio: 'ignore' }).unref();
       }
     }
-    log('restart-aapa', { bound: s.boundShim, dead });
+    log('restart-aapa', { bound: s.boundShim, dead, oc });
     if (mode === 'restore-hang' && !first) {
       // The six stock-recovery failures: the restore restart happens, but
       // smctl does not return before its timeout.

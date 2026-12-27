@@ -337,6 +337,8 @@ JOIN_PID=
 RESP_LOOP_PID=
 DHCP_RESTARTS=0 DHCP_NO_LEASE_SECS=0
 LOCKED=0 SHIM_MOUNTED=0 AAPA_RESTARTED=0 BDS_MOUNTED=0 BDS_RESTARTED=0
+# The Bluetooth settings this start found: Mazda's, or Open Connect's (stock_files).
+BDS_BASE=$BDS_SHA256
 IP_SET=0 FW_RULE=0 DHCP_FW_RULE=0 CLOSE_RULE=0 IPV6=none SSH_FW=0 SSH_UP=0 SSH=0 MADE_AAWL=0 MADE_WORK=0
 ssh_state=no
 ssh_fail=none
@@ -1147,14 +1149,76 @@ verify_payload() {
     [ "$(echo $got)" = "$(echo $want)" ] || return 1
     [ -n "$SHIM_SHA256" ]
 }
-# Open Connect (github.com/aeharding/open-connect) writes these files in RAM at
-# every start, before any service. Its wireless Android Auto uses the same
-# Bluetooth service, aap_service settings and hand-over as this mod, and its
-# wireless CarPlay the car's own hotspot programs: only one can run.
-oc_wireless() {
-    [ -e "$WAA_ROOT/tmp/open-connect/feature/aa-wireless.on" ] || [ -e "$WAA_ROOT/tmp/open-connect/feature/wireless.on" ]
+# --- Open Connect's wireless Android Auto on the built-in radio ---
+# (github.com/aeharding/open-connect) With the dongle in the port this mod does
+# the wireless; without it nothing of this runs and Open Connect does. Its library
+# inside jciAAPA looks once, when jciAAPA starts, for a flag that Open Connect
+# writes to RAM at every start of the car. So the flag is put aside before jciAAPA
+# starts (early.sh) or is restarted (oc_take), and put back before the restart
+# that ends our session (oc_give). Nothing of Open Connect's on the car's storage
+# is touched, and the next start of the car is its own again.
+OC_RAM="$WAA_ROOT/tmp/open-connect/feature"
+OC_FLAG="$OC_RAM/aa-wireless.on"
+OC_HELD="$WAA_ROOT/tmp/waa-oc-wireless.on"
+OC_TAKEN=0
+oc_wireless() { [ -e "$OC_FLAG" ] || [ -e "$OC_HELD" ]; }
+# Its wireless CarPlay keeps the built-in radio's own network up all the time.
+oc_carplay() { [ -e "$OC_RAM/wireless.on" ]; }
+# Its Bluetooth settings are Mazda's with two changes: the same service 15 as ours
+# and the role switch. $1 without them, and without our line, on standard output.
+bds_plain() {
+    sed -e '/<serialPort id="15" name="AA" /d' -e '/<serialPort id="15" name="Android Auto Wireless" /d' "$1" |
+        if [ "$(sha256_of "$1")" = "$BDS_BASE" ] && [ "$BDS_BASE" != "$BDS_SHA256" ]; then
+            sed 's/enableRoleSwitch="true"/enableRoleSwitch="false"/'
+        else cat
+        fi
 }
-OC_TEXT="Open Connect's wireless Android Auto or CarPlay is on.\nOnly one wireless mod can run at a time.\nTurn both off in Open Connect, restart the car,\nthen insert this stick again. Nothing was changed on the car."
+# Takes over its settings as what this start found, if they are what they should be.
+bds_base() {
+    BDS_BASE=$(sha256_of "$TARGET")
+    [ "$BDS_BASE" != "$BDS_SHA256" ] || return 0
+    [ "$(bds_plain "$TARGET" | openssl dgst -sha256 2>/dev/null | sed 's/.* //')" = "$BDS_SHA256" ] || return 1
+    kv bds_base open-connect
+}
+# Its network on the built-in radio is not used now: off, as Mazda does it too.
+# It asks for it again when it is back. Not a condition for ours, which has an
+# interface of its own.
+oc_ap_off() {
+    local n=0
+    first_pid hostapd >/dev/null || { kv open_connect_ap none; return 0; }
+    ! oc_carplay || { kv open_connect_ap carplay; return 0; }
+    DBUS_SESSION_BUS_ADDRESS="$SERVICE_BUS" timeout -s KILL -t 5 dbus-send --session --type=method_call \
+        --dest=com.jci.blm_nms /com/jci/blm_nms com.jci.blm_nms.WIFI_SetMode int32:100 int32:0 >/dev/null 2>&1
+    while first_pid hostapd >/dev/null; do
+        [ "$n" -lt "$OC_AP_SECS" ] || { kv open_connect_ap on; return 0; }
+        sleep 1
+        n=$((n + 1))
+    done
+    kv open_connect_ap off
+}
+OC_AP_SECS=${WAA_OC_AP_SECS:-6}
+# The dongle came in, or was too late for the early start, while Open Connect's
+# wireless was already running: jciAAPA has to start once more without it, before
+# Bluetooth is touched. Otherwise both would answer the phone.
+oc_take() {
+    [ -e "$OC_FLAG" ] || return 0
+    services_settled
+    # Needed for the way back, whatever happens from here on.
+    [ "$SHIM_MOUNTED" = 1 ] || STOCK_INO=$(inode_of "$LIB")
+    mark oc-take
+    mv "$OC_FLAG" "$OC_HELD" || fail open-connect "Could not pause Open Connect's wireless."
+    OC_TAKEN=1
+    AAPA_RESTARTED=1
+    restart_aapa || kv open_connect_restart late
+    AAPA_PID=$(wait_aapa "$AAPA_PID") || fail aapa-not-ready "Android Auto did not come back without Open Connect's wireless."
+    kv open_connect taken-over
+    mark oc-taken
+}
+oc_give() {
+    [ -e "$OC_HELD" ] || return 0
+    [ -d "$OC_RAM" ] && mv "$OC_HELD" "$OC_FLAG" && { kv open_connect_back yes; return 0; }
+    kv open_connect_back no
+}
 # Process name to PID via /proc/N/comm, using the shell's read (no fork per PID).
 proc_pid() {
     local d name
@@ -3973,6 +4037,8 @@ recover_stock() {
     fi
     # 1.0.58c: unbind the edited AA attributes before the restore restart.
     attr_umount || rc=1
+    # jciAAPA then starts with Open Connect's wireless again, if that was on.
+    oc_give
     if [ "$AAPA_RESTARTED" = 1 ]; then
         # Lazy: the running jciAAPA keeps the shim mapped, so a plain umount is busy.
         if [ "$(inode_of "$LIB")" = "$STOCK_INO" ] &&
@@ -4014,12 +4080,13 @@ recover_stock() {
             rc=1
         fi
     fi
-    if [ "$BDS_RESTARTED" = 1 ]; then
-        if [ "$(sha256_of "$TARGET")" = "$BDS_SHA256" ]; then
+    # Open Connect calls the phone when Bluetooth reports it as new.
+    if [ "$BDS_RESTARTED" = 1 ] || [ "$OC_TAKEN" = 1 ]; then
+        if [ "$(sha256_of "$TARGET")" = "$BDS_BASE" ]; then
             previous=$(first_pid bds)
             mark bds-restore-sent
             if restart_bds; then
-                if wait_bds_ready "$previous" "$BDS_SHA256"; then
+                if wait_bds_ready "$previous" "$BDS_BASE"; then
                     mark bds-restored
                 else
                     rc=1
@@ -4225,12 +4292,10 @@ resident_menu() {
     st=$(resident_do status)
     case "$st" in
         "hook=stock payload=no "*)
-            ! oc_wireless || menu_done "$OC_TEXT" 1
             menu_ask INSTALL "RUN ONCE" "Install Wireless Android Auto on this car?\nIt then starts by itself when the Wi-Fi dongle is plugged in.\nIt changes two startup files. UNINSTALL puts them back.\nPark first, and keep the car on until it is done." || return 0
             resident_install ;;
         # Another mod's line in a startup file, or no such file.
         "hook=unknown payload=no "*|"hook=missing payload=no "*)
-            ! oc_wireless || menu_done "$OC_TEXT" 1
             menu_ask "RUN ONCE" CLOSE "Another change was found in the car's startup files,\nso the mod cannot be installed permanently.\nIt can run once from this stick." && return 0
             exit 0 ;;
     esac
@@ -4243,9 +4308,7 @@ resident_menu() {
     done
     case "$st" in *disabled=yes) n="Wireless Android Auto turned itself off after failed starts.\nChoose INSTALL to turn it on again." ;;
         *) n="Wireless Android Auto is installed.\nINSTALL again to use this stick's version and settings.txt?" ;; esac
-    if oc_wireless; then
-        menu_ask OTHER CLOSE "Wireless Android Auto is installed, but it does not start:\nOpen Connect's wireless Android Auto or CarPlay is on.\nTurn both off there and restart the car to use this mod." || exit 0
-    elif menu_ask INSTALL OTHER "$n"; then resident_install; fi
+    if menu_ask INSTALL OTHER "$n"; then resident_install; fi
     if menu_ask UNINSTALL OTHER "Remove Wireless Android Auto from this car?\nThe original startup files are put back.\nPark first, and keep the car on until it is done."; then
         popup "Uninstalling. Do not turn the car off..."
         out=$(resident_do uninstall)
@@ -4534,9 +4597,14 @@ early_adopt() {
     RED_PID=$(early_get red)
     MON_PID=$(early_get mon)
     if [ "$(early_get aapa)" = in-place ]; then EARLY_AAPA=1 SHIM_MOUNTED=1 AAPA_RESTARTED=1; fi
+    # Open Connect's wireless was put aside before jciAAPA started. BDS runs on its
+    # settings, which have our service too; the restart is for the way back.
+    if [ "$(early_get oc)" = taken ]; then OC_TAKEN=1 AAPA_RESTARTED=1; bds_base; fi
     if [ "$(early_get bds)" = in-place ]; then EARLY_BDS=1 BDS_MOUNTED=1 BDS_RESTARTED=1
+    elif [ "$(early_get bds):$OC_TAKEN" = open-connect:1 ] && [ "$BDS_BASE" != "$BDS_SHA256" ]; then EARLY_BDS=1 BDS_RESTARTED=1
     else
-        # Too late for BDS: the session starts its own listener.
+        # Too late for BDS, or no service 15 in its settings: the session starts its
+        # own listener.
         kill $MON_PID $RED_PID 2>/dev/null
         MON_PID= RED_PID=
     fi
@@ -4585,7 +4653,8 @@ early_check_bds() {
     [ "$EARLY_BDS" = 1 ] || return 0
     [ "$(sha256_of "$TARGET")" = "$TEST_SHA256" ] && bds_same "$BDS_PID" "$TEST_SHA256" && kill -0 "$MON_PID" 2>/dev/null && return 0
     kv early_bds_check restart
-    umount "$TARGET" >/dev/null 2>&1 || umount -l "$TARGET" >/dev/null 2>&1
+    # Only what we have put there: Open Connect's own mount stays.
+    [ "$BDS_MOUNTED" = 0 ] || umount "$TARGET" >/dev/null 2>&1 || umount -l "$TARGET" >/dev/null 2>&1
     EARLY_BDS=0 BDS_MOUNTED=0 BDS_RESTARTED=0
     kill "$MON_PID" "$RED_PID" 2>/dev/null
     MON_PID= RED_PID=
@@ -4600,7 +4669,7 @@ kit_save() {
         [ ! -f "$AAWL/$f" ] || cp -p "$AAWL/$f" "$n/$f" || { rm -rf "$n"; return 0; }
     done
     # Bind mounts hide the car's own settings: rebuild them from ours.
-    sed '/<serialPort id="15" name="AA" /d' "$TARGET" > "$n/bds.stock.xml" && cat "$TARGET" > "$n/BdsConfiguration.xml" &&
+    bds_plain "$CONFIG" > "$n/bds.stock.xml" && cat "$CONFIG" > "$n/BdsConfiguration.xml" &&
         [ "$(sha256_of "$n/bds.stock.xml")" = "$BDS_SHA256" ] && [ "$(sha256_of "$n/libaap_interface.so")" = "$SHIM_SHA256" ] &&
         [ "$(sha256_of "$n/libaap_interface.real.so")" = "$LIB_SHA256" ] &&
         ( cd "$n" && for f in *; do printf '%s  %s\n' "$(sha256_of "$f")" "$f"; done > "../kit.sum" && mv ../kit.sum KIT.SHA256 ) &&
@@ -4660,7 +4729,10 @@ kv firmware "$FW"
 [ "$EARLY" = 0 ] || kv early "$(grep -Ev '^(mon|red|stock_ino)=' "$EARLY_DIR/state" | tr '\n' ',' | sed 's/,$//')"
 if [ "$USBWIFI" = 1 ]; then kv usb_wifi on; [ "$UW_STAGED" = 1 ] && kv usb_wifi_staged yes; fi
 
-oc_wireless && { kv open_connect wireless; fail open-connect "Open Connect's wireless Android Auto or CarPlay is on.\nOnly one wireless mod can run at a time."; }
+if oc_wireless || oc_carplay; then
+    kv open_connect wireless
+    [ "$USBWIFI" = 1 ] || fail open-connect "Open Connect uses the car's built-in Wi-Fi.\nUse the Wi-Fi dongle, or turn its wireless off."
+fi
 is_wcp && { kv board WCP; fail wcp-board "Wireless-CarPlay board detected; this test is UCP-only."; }
 kv board UCP
 stock_files() {
@@ -4671,8 +4743,9 @@ stock_files() {
     [ "${1:-}:${2:-}:${3:-}" = "$LIB_SHA256:$AAPA_SHA256:$SVC_SHA256" ] ||
         fail nonstock-aa "Android Auto files are not the verified 324A versions."
     kv aa_files stock
-    [ "$BDS_MOUNTED" = 1 ] || [ "${4:-}" = "$BDS_SHA256" ] ||
-        fail nonstock-config "Stock BDS configuration is not present."
+    [ "$BDS_MOUNTED" = 0 ] && [ "${4:-}" != "$BDS_SHA256" ] || return 0
+    ! oc_wireless || ! bds_base || return 0
+    fail nonstock-config "Stock BDS configuration is not present."
 }
 stock_files
 verify_layout || fail unsupported-layout "BDS binaries do not match the verified 324A layout."
@@ -4685,7 +4758,7 @@ mark boot-wait-start
 { [ "$EARLY" = 1 ] && early_wait; } || wait_boot || fail boot-wait "Start-up has not finished.\nTry again in a few minutes."
 mark boot-ready
 [ "$UW_PRE" = 1 ] || [ -e "$WAA_ROOT/sys/class/net/$IF" ] || fail no-wlan "No wlan0 is available."
-first_pid hostapd >/dev/null && fail hostapd-running "hostapd is already running."
+first_pid hostapd >/dev/null && ! oc_wireless && ! oc_carplay && fail hostapd-running "hostapd is already running."
 [ "$SHIM_MOUNTED" = 0 ] && grep -q ' /usr/lib/libaap_interface\.so ' "$WAA_ROOT/proc/mounts" 2>/dev/null &&
     fail already-mounted "libaap_interface.so is already mounted over.\nReboot before trying again."
 [ "$EARLY" = 0 ] && [ -e "$AAWL" ] && fail stale-workspace "A previous step-5c workspace exists.\nReboot before trying again."
@@ -4698,6 +4771,8 @@ BDS_PID=$(first_pid bds) || fail bds-unavailable "BDS is not ready."
 on_bus com.jci.aapa || fail aapa-not-on-bus "jciAAPA is not on the service bus."
 on_bus com.jci.bds || fail bds-not-on-bus "BDS is not on the service bus."
 [ "$EARLY" = 0 ] || early_check
+oc_take
+! oc_wireless || oc_ap_off
 if [ "$EARLY_AAPA" = 0 ]; then
     STOCK_INO=$(inode_of "$LIB")
     # After an early start that came too late the service may run on either file.
@@ -5077,7 +5152,7 @@ bds_first_done() {
 WORK=$(mktemp -d "$WAA_ROOT/tmp/waa-step5c.XXXXXX") ||
     fail temp-directory "Could not create the runtime workspace."
 MADE_WORK=1
-( umask 077; { if [ "$BDS_MOUNTED" = 1 ]; then sed '/<serialPort id="15" name="AA" /d' "$TARGET"; else cat "$TARGET"; fi; } | awk '/<\/serviceConfiguration>/ && !done {
+( umask 077; bds_plain "$TARGET" | awk '/<\/serviceConfiguration>/ && !done {
     print "       <serialPort id=\"15\" name=\"AA\" noOfInstances=\"1\" critical=\"false\" enabled=\"true\" uuidServer=\"4DE17A0052CB11E6BDF40800200C9A66\" writeDelay=\"3\"/>"
     done=1
 } { print } END { if (!done) exit 1 }' > "$WORK/BdsConfiguration.xml" ) ||
@@ -5086,7 +5161,10 @@ CONFIG="$WORK/BdsConfiguration.xml"
 TEST_SHA256=$(sha256_of "$CONFIG")
 [ -n "$TEST_SHA256" ] && [ "$TEST_SHA256" != "$BDS_SHA256" ] ||
     fail config-generation "Runtime BDS configuration digest invalid."
+OUR_SHA256=$TEST_SHA256
+[ "$EARLY_BDS:$BDS_MOUNTED" != 1:0 ] || TEST_SHA256=$BDS_BASE
 early_check_bds
+[ "$EARLY_BDS" = 1 ] || TEST_SHA256=$OUR_SHA256
 if [ "$EARLY_BDS" = 1 ]; then
     BDS_NEW=$BDS_PID BEFORE_BDS=$BDS_PID BDS_AT=0
     # 1.6.6: watched since Mazda started it, not since this script looked.

@@ -137,7 +137,7 @@ console.log('ok - 1.5.1: BDS restarts while the network is still coming up');
 
 // 1.5.2: the BDS line is ready before the dongle is touched; its restart uses the
 // three seconds the driver needs, which hostapd still gets in full.
-assert.ok(at('CONFIG="$WORK/BdsConfiguration.xml"\n') < at('\n[ "$USBWIFI" = 1 ] && usbwifi_up\n') && at('\nbds_begin() {\n') < at('( umask 077; { if [ "$BDS_MOUNTED" = 1 ]'));
+assert.ok(at('CONFIG="$WORK/BdsConfiguration.xml"\n') < at('\n[ "$USBWIFI" = 1 ] && usbwifi_up\n') && at('\nbds_begin() {\n') < at('( umask 077; bds_plain "$TARGET"'));
 assert.match(src, /\n    sleep "\$settle" &\n    i=\$!\n    bds_early\n    # 1\.6\.6:[^\n]*\n    \[ "\$EARLY_AAPA\$EARLY_BDS" != 11 \] \|\| aap_timeouts_apply\n    wait "\$i"\n\}\n/);
 { // 1.6.6: BDS is watched from the start the kernel knows; nonsense counts as now.
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'waa-since-'));

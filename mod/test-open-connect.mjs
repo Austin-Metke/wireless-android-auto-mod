@@ -66,24 +66,17 @@ const T = {
       assert.deepEqual(c.snap(), stock, `${order}: the car is as it was`);
     }
   },
-  async 'its wireless on: this mod stays out, says so once, and counts nothing'(k) {
+  async 'its wireless on: without the dongle it is left alone, with it this mod starts'(k) {
     for (const on of ['aa-wireless', 'wireless']) {
-      const c = k(car()); assert.equal(await c.install(), 'installed'); c.fake(); c.ocInstall(); c.plug(); c.ocOn('aa-touch', on);
-      await c.boot(); assert.match(c.log(), /stop: open connect wireless\n$/); assert.ok(!c.started()); assert.match(c.read('dialogs'), /Only one wireless mod can run at a time/);
-      for (const f of ['attempt', 'slow-start', 'crashes', 'early', 'disabled', 'slow-count']) assert.ok(!c.has(f), f);
-      fs.rmSync(path.join(c.r, 'dialogs')); await c.boot(); assert.equal(c.read('dialogs'), '', 'said once');
-      c.w('tmp/mnt/data_persist/waa/try', ''); c.w('tmp/mnt/data_persist/waa/kit/KIT.SHA256', 'x\n'); fs.rmSync(path.join(c.r, 'tmp/waa-boot.lock'), { recursive: true });
-      await c.sh(`${c.D}/payload/early.sh`); assert.ok(c.has('try') && !fs.existsSync(path.join(c.r, 'tmp/waa-early')), 'no early start either'); fs.rmSync(`${c.D}/try`);
-      // Off again: it starts by itself, and would say it anew the next time.
-      c.ocOn('aa-touch'); c.boot(); for (let i = 0; i < 100 && !c.started(); i++) await pause(100); assert.ok(c.started(), c.log()); assert.ok(!c.has('oc-told'));
+      const c = k(car()); assert.equal(await c.install(), 'installed'); c.fake(); c.ocInstall(); c.ocOn('aa-touch', on); const before = c.snap();
+      c.boot(); await pause(3000); assert.ok(!c.started(), 'no dongle, no session'); assert.deepEqual({ ...c.snap(), 'tmp/mnt/data_persist/waa/boot.log': 0 }, { ...before, 'tmp/mnt/data_persist/waa/boot.log': 0 }); assert.equal(c.read('dialogs'), ''); assert.equal(c.read('calls'), '');
+      c.plug(); for (let i = 0; i < 100 && !c.started(); i++) await pause(100); assert.ok(c.started(), c.log());
     }
   },
-  async 'the stick, with its wireless on: says why, changes nothing; UNINSTALL still works'(k) {
-    const c = k(car()); c.ocInstall(); c.ocOn('wireless'); c.w('bin/mount', '#!/bin/sh\nexit 0\n', 0o755); const before = c.snap(), stick = () => c.sh(path.join(c.r, 'stick/install-patches.sh'));
-    await stick(); assert.match(c.read('dialogs'), /Nothing was changed on the car/); assert.deepEqual(c.snap(), before); assert.ok(!fs.existsSync(path.join(c.r, 'tmp/waa-usb')), 'no run either');
-    c.ocOn(); assert.equal(await c.install(), 'installed'); c.ocOn('wireless'); fs.rmSync(path.join(c.r, 'dialogs'));
+  async 'the stick, with its wireless on: INSTALL as always'(k) {
+    const c = k(car()); c.ocInstall(); c.ocOn('aa-wireless'); c.w('bin/mount', '#!/bin/sh\nexit 0\n', 0o755);
     // Every question is answered with its first button.
-    await stick(); assert.match(c.read('dialogs'), /is installed, but it does not start/); assert.doesNotMatch(c.read('dialogs'), /INSTALL again/); assert.match(c.read('dialogs'), /The original startup files are back/); assert.deepEqual(c.snap(), before);
+    await c.sh(path.join(c.r, 'stick/install-patches.sh')); assert.match(c.read('dialogs'), /Install Wireless Android Auto on this car/); assert.match(await c.waa('status'), /^hook=ours payload=yes/); assert.ok(fs.existsSync(path.join(c.r, 'tmp/open-connect/feature/aa-wireless.on')));
   },
   async 'the stick, with another mod in a startup file: says why it cannot be installed'(k) {
     const c = k(car()); c.w('jci/scripts/stage_2.sh', '#!/bin/sh\nsh /other.sh &\n', 0o755); c.w('bin/mount', '#!/bin/sh\nexit 0\n', 0o755); c.w('jci/tools/jci-dialog', `#!/bin/sh\necho "$*" >> ${c.r}/dialogs\nexit 1\n`, 0o755); const before = c.snap();
@@ -91,10 +84,12 @@ const T = {
   },
   async 'an early start that no session takes over is taken back'(k) {
     const c = k(car()); assert.equal(await c.install(), 'installed'); fs.appendFileSync(`${c.D}/payload/8821au.ko`, 'x'); c.plug();
+    c.ocOn('aa-touch'); c.w('tmp/waa-oc-wireless.on', '1\n');
     const sleeper = spawn('sleep', ['60']); fs.rmSync(path.join(c.r, 'tmp/waa-boot.lock'), { recursive: true, force: true });
     c.w('tmp/waa-early/state', `mon=${sleeper.pid}\nbds=in-place\naapa=in-place\n`); c.w('tmp/waa-early/done', '');
     const gone = new Promise(d => sleeper.on('exit', d)); await c.sh(`${c.D}/payload/boot.sh`); await gone;
     assert.match(c.log(), /stop: payload\n.*early start taken back/); assert.match(c.read('calls'), /^umount -l \S+\/usr\/lib\/libaap_interface\.so\numount -l \S+\/BdsConfiguration\.xml\n$/);
+    assert.ok(fs.existsSync(path.join(c.r, 'tmp/open-connect/feature/aa-wireless.on')) && !fs.existsSync(path.join(c.r, 'tmp/waa-oc-wireless.on')), 'its wireless is its own again');
   },
   async 'a startup file with lines of another mod is never overwritten'(k) {
     const add = '# other mod\nsh /tmp/mnt/data_persist/other.sh &\n';
