@@ -111,7 +111,7 @@ settings_read() {
         esac
     done < "$SETTINGS"
     [ "${#SET_BAD}" -le 12 ] || SET_BAD="$(printf '%.9s' "$SET_BAD")..."
-    # Installed: the dongle has the port, and no SSH key is stored on the car.
+    # Installed: the dongle has the port; SSH over Ethernet is then rescue.sh's.
     [ "$RESIDENT" = 0 ] || SET_ETH=off
 }
 # flag NAME: is this option on, from settings.txt or its empty file?
@@ -337,7 +337,9 @@ JOIN_PID=
 RESP_LOOP_PID=
 DHCP_RESTARTS=0 DHCP_NO_LEASE_SECS=0
 LOCKED=0 SHIM_MOUNTED=0 AAPA_RESTARTED=0 BDS_MOUNTED=0 BDS_RESTARTED=0
-IP_SET=0 FW_RULE=0 DHCP_FW_RULE=0 SSH_FW=0 SSH_UP=0 SSH=0 MADE_AAWL=0 MADE_WORK=0
+# The Bluetooth settings this start found: Mazda's, or Open Connect's (stock_files).
+BDS_BASE=$BDS_SHA256
+IP_SET=0 FW_RULE=0 DHCP_FW_RULE=0 CLOSE_RULE=0 IPV6=none SSH_FW=0 SSH_UP=0 SSH=0 MADE_AAWL=0 MADE_WORK=0
 ssh_state=no
 ssh_fail=none
 ssh_exit=none
@@ -767,6 +769,14 @@ stick_in_port() {
     done < "$WAA_ROOT/proc/mounts"
     return 1
 }
+# Mazda turns IPv6 off on wlan0, and Android Auto does not use it here. A new
+# interface starts with it on, so this runs before every start of the network.
+ipv6_off() {
+    local f="$WAA_ROOT/proc/sys/net/ipv6/conf/$IF/disable_ipv6"
+    [ -e "$f" ] || { IPV6=none; return 0; }
+    echo 1 > "$f" 2>/dev/null
+    if [ "$(cat "$f" 2>/dev/null)" = 1 ]; then IPV6=off; else IPV6=on; fi
+}
 # The access point again, on the new interface, with the same settings.
 ap_resume() {
     local i=0 mac
@@ -779,6 +789,7 @@ ap_resume() {
     if_index
     IF_INDEX=$IF_NOW
     ifconfig "$IF" down >/dev/null 2>&1
+    ipv6_off
     rm -rf "$WORK/hostapd.ctrl"
     hostapd -d -t "$WORK/hostapd.conf" >> "$WORK/hostapd.log" 2>&1 &
     HOSTAPD_PID=$!
@@ -789,7 +800,7 @@ ap_resume() {
     done
     ifconfig "$IF" "$AP_IP" netmask 255.255.255.0 up >/dev/null 2>&1 || return 1
     udhcpd "$WORK/udhcpd.conf" >/dev/null 2>&1
-    DHCP_PID=$(first_pid udhcpd || echo "")
+    DHCP_PID=$(dhcp_pid || echo "")
     [ -n "$DHCP_PID" ] || return 1
     HAPD_MON_STARTS=0
     hapd_mon_ensure
@@ -799,10 +810,14 @@ ap_stop_procs() {
     [ -z "$DHCP_PID" ] || { stop_pid "$DHCP_PID" udhcpd; DHCP_PID=; }
     [ -z "$HOSTAPD_PID" ] || { stop_pid "$HOSTAPD_PID" hostapd; HOSTAPD_PID=; }
 }
+# Installed: pulled out is not a crash, so boot.sh must not count this start as one
+# if the car is switched off now.
+no_crash() { [ "$RESIDENT" = 0 ] || rm -f "$RESIDENT_DIR/attempt"; }
 # Returns 0 once the network is up again, 1 when the dongle is really gone.
 dongle_wait() {
     local n=0 off=0 limit=$RETURN_SECS tries=0
     mark dongle-lost
+    no_crash
     aa_screen_leave
     ap_stop_procs
     [ -n "$IGN_ON" ] || limit=$((RETURN_SECS + IGN_CHECK_SECS * 9))
@@ -1064,6 +1079,15 @@ sha256_of() {
 # 1.5.0: many files with one openssl: starting it once per file took seconds while
 # the car was starting up. Prints one hash a line, in the order given.
 sha256_list() { openssl dgst -sha256 "$@" 2>/dev/null | sed 's/^.*)= *//'; }
+# Our own DHCP server, never one that the car or another mod runs.
+dhcp_pid() {
+    local p
+    for p in $(pidof udhcpd 2>/dev/null); do
+        case "$p" in ''|*[!0-9]*) continue ;; esac
+        tr '\0' '\n' 2>/dev/null < "$WAA_ROOT/proc/$p/cmdline" | grep -qF "$WORK/udhcpd.conf" && { printf '%s\n' "$p"; return 0; }
+    done
+    return 1
+}
 inode_of() { stat -c %i "$1" 2>/dev/null; }
 firmware() {
     local ini="$WAA_ROOT/jci/version.ini" ver patch
@@ -1128,6 +1152,76 @@ verify_payload() {
     # shellcheck disable=SC2086
     [ "$(echo $got)" = "$(echo $want)" ] || return 1
     [ -n "$SHIM_SHA256" ]
+}
+# --- Open Connect's wireless Android Auto on the built-in radio ---
+# (github.com/aeharding/open-connect) With the dongle in the port this mod does
+# the wireless; without it nothing of this runs and Open Connect does. Its library
+# inside jciAAPA looks once, when jciAAPA starts, for a flag that Open Connect
+# writes to RAM at every start of the car. So the flag is put aside before jciAAPA
+# starts (early.sh) or is restarted (oc_take), and put back before the restart
+# that ends our session (oc_give). Nothing of Open Connect's on the car's storage
+# is touched, and the next start of the car is its own again.
+OC_RAM="$WAA_ROOT/tmp/open-connect/feature"
+OC_FLAG="$OC_RAM/aa-wireless.on"
+OC_HELD="$WAA_ROOT/tmp/waa-oc-wireless.on"
+OC_TAKEN=0
+oc_wireless() { [ -e "$OC_FLAG" ] || [ -e "$OC_HELD" ]; }
+# Its wireless CarPlay keeps the built-in radio's own network up all the time.
+oc_carplay() { [ -e "$OC_RAM/wireless.on" ]; }
+# Its Bluetooth settings are Mazda's with two changes: the same service 15 as ours
+# and the role switch. $1 without them, and without our line, on standard output.
+bds_plain() {
+    sed -e '/<serialPort id="15" name="AA" /d' -e '/<serialPort id="15" name="Android Auto Wireless" /d' "$1" |
+        if [ "$(sha256_of "$1")" = "$BDS_BASE" ] && [ "$BDS_BASE" != "$BDS_SHA256" ]; then
+            sed 's/enableRoleSwitch="true"/enableRoleSwitch="false"/'
+        else cat
+        fi
+}
+# Takes over its settings as what this start found, if they are what they should be.
+bds_base() {
+    BDS_BASE=$(sha256_of "$TARGET")
+    [ "$BDS_BASE" != "$BDS_SHA256" ] || return 0
+    [ "$(bds_plain "$TARGET" | openssl dgst -sha256 2>/dev/null | sed 's/.* //')" = "$BDS_SHA256" ] || return 1
+    kv bds_base open-connect
+}
+# Its network on the built-in radio is not used now: off, as Mazda does it too.
+# It asks for it again when it is back. Not a condition for ours, which has an
+# interface of its own.
+oc_ap_off() {
+    local n=0
+    first_pid hostapd >/dev/null || { kv open_connect_ap none; return 0; }
+    ! oc_carplay || { kv open_connect_ap carplay; return 0; }
+    DBUS_SESSION_BUS_ADDRESS="$SERVICE_BUS" timeout -s KILL -t 5 dbus-send --session --type=method_call \
+        --dest=com.jci.blm_nms /com/jci/blm_nms com.jci.blm_nms.WIFI_SetMode int32:100 int32:0 >/dev/null 2>&1
+    while first_pid hostapd >/dev/null; do
+        [ "$n" -lt "$OC_AP_SECS" ] || { kv open_connect_ap on; return 0; }
+        sleep 1
+        n=$((n + 1))
+    done
+    kv open_connect_ap off
+}
+OC_AP_SECS=${WAA_OC_AP_SECS:-6}
+# The dongle came in, or was too late for the early start, while Open Connect's
+# wireless was already running: jciAAPA has to start once more without it, before
+# Bluetooth is touched. Otherwise both would answer the phone.
+oc_take() {
+    [ -e "$OC_FLAG" ] || return 0
+    services_settled
+    # Needed for the way back, whatever happens from here on.
+    [ "$SHIM_MOUNTED" = 1 ] || STOCK_INO=$(inode_of "$LIB")
+    mark oc-take
+    mv "$OC_FLAG" "$OC_HELD" || fail open-connect "Could not pause Open Connect's wireless."
+    OC_TAKEN=1
+    AAPA_RESTARTED=1
+    restart_aapa || kv open_connect_restart late
+    AAPA_PID=$(wait_aapa "$AAPA_PID") || fail aapa-not-ready "Android Auto did not come back without Open Connect's wireless."
+    kv open_connect taken-over
+    mark oc-taken
+}
+oc_give() {
+    [ -e "$OC_HELD" ] || return 0
+    [ -d "$OC_RAM" ] && mv "$OC_HELD" "$OC_FLAG" && { kv open_connect_back yes; return 0; }
+    kv open_connect_back no
 }
 # Process name to PID via /proc/N/comm, using the shell's read (no fork per PID).
 proc_pid() {
@@ -2690,18 +2784,24 @@ restart_bds() {
     LD_LIBRARY_PATH="$WAA_ROOT/jci/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
         timeout -s KILL -t 20 "$WAA_ROOT/jci/sm/smctl" -r -n bds >/dev/null 2>&1
 }
+# READY_SECS from "from" on, by the time since power-on: the car's clock jumps
+# when GPS sets it. "n" counts the rounds, should that time not be readable.
+wait_more() { n=$((n + 1)); [ "$n" -le "$READY_SECS" ] && [ $(($(up_now) - from)) -lt "$READY_SECS" ]; }
 # Prints the new jciAAPA PID once it differs from $1, owns com.jci.aapa and
 # stays the same PID for STABLE_SECS.
 wait_aapa() {
-    local previous=$1 pid deadline
-    deadline=$(($(date +%s) + READY_SECS))
-    while [ "$(date +%s)" -lt "$deadline" ]; do
+    local previous=$1 pid n=0 from
+    from=$(up_now)
+    while wait_more; do
         pid=$(proc_pid "$AAPA")
         if [ -n "$pid" ] && [ "$pid" != "$previous" ] && on_bus com.jci.aapa; then
             sleep "${2:-$STABLE_SECS}"
-            [ "$(proc_pid "$AAPA")" = "$pid" ] && on_bus com.jci.aapa || return 1
-            printf '%s\n' "$pid"
-            return 0
+            [ "$(proc_pid "$AAPA")" = "$pid" ] || return 1
+            # One question that gets no answer in time ends nothing: asked again.
+            if on_bus com.jci.aapa; then
+                printf '%s\n' "$pid"
+                return 0
+            fi
         fi
         sleep 1
     done
@@ -2710,9 +2810,9 @@ wait_aapa() {
 # Prints the PID of the new BDS once it has read the wanted configuration and
 # is on the bus.
 wait_bds_new() {
-    local previous=$1 expected=$2 pid deadline
-    deadline=$(($(date +%s) + READY_SECS))
-    while [ "$(date +%s)" -lt "$deadline" ]; do
+    local previous=$1 expected=$2 pid n=0 from
+    from=$(up_now)
+    while wait_more; do
         pid=$(first_pid bds)
         if [ -n "$pid" ] && [ "$pid" != "$previous" ] && bds_same "$pid" "$expected"; then
             printf '%s\n' "$pid"
@@ -3543,6 +3643,10 @@ stop_ap() {
         iptables -D INPUT -i "$IF" -p udp --dport 67 -j ACCEPT 2>/dev/null
         DHCP_FW_RULE=0
     fi
+    if [ "$CLOSE_RULE" = 1 ]; then
+        iptables -D INPUT -i "$IF" -j DROP 2>/dev/null
+        CLOSE_RULE=0
+    fi
     if [ "$IP_SET" = 1 ]; then
         ifconfig "$IF" 0.0.0.0 2>/dev/null
         IP_SET=0
@@ -3943,6 +4047,8 @@ recover_stock() {
     fi
     # 1.0.58c: unbind the edited AA attributes before the restore restart.
     attr_umount || rc=1
+    # jciAAPA then starts with Open Connect's wireless again, if that was on.
+    oc_give
     if [ "$AAPA_RESTARTED" = 1 ]; then
         # Lazy: the running jciAAPA keeps the shim mapped, so a plain umount is busy.
         if [ "$(inode_of "$LIB")" = "$STOCK_INO" ] &&
@@ -3984,12 +4090,13 @@ recover_stock() {
             rc=1
         fi
     fi
-    if [ "$BDS_RESTARTED" = 1 ]; then
-        if [ "$(sha256_of "$TARGET")" = "$BDS_SHA256" ]; then
+    # Open Connect calls the phone when Bluetooth reports it as new.
+    if [ "$BDS_RESTARTED" = 1 ] || [ "$OC_TAKEN" = 1 ]; then
+        if [ "$(sha256_of "$TARGET")" = "$BDS_BASE" ]; then
             previous=$(first_pid bds)
             mark bds-restore-sent
             if restart_bds; then
-                if wait_bds_ready "$previous" "$BDS_SHA256"; then
+                if wait_bds_ready "$previous" "$BDS_BASE"; then
                     mark bds-restored
                 else
                     rc=1
@@ -4082,7 +4189,7 @@ fps_report() {
         kv fps30 not-used
         return 0
     fi
-    attr=$(status_value attr 'fps30\|fps30-ucp\|stock\|missing' | head -n 1)
+    attr=$(status_value attr 'fps30\|fps30-ucp\|fps30-oc\|open-connect\|stock\|missing' | head -n 1)
     kv fps30_attr "${attr:-none}"
     setattrs=$(status_value setattr 'before-create\|before-start\|after-start')
     first=$(printf '%s\n' "$setattrs" | head -n 1)
@@ -4197,7 +4304,10 @@ resident_menu() {
         "hook=stock payload=no "*)
             menu_ask INSTALL "RUN ONCE" "Install Wireless Android Auto on this car?\nIt then starts by itself when the Wi-Fi dongle is plugged in.\nIt changes two startup files. UNINSTALL puts them back.\nPark first, and keep the car on until it is done." || return 0
             resident_install ;;
-        hook=unknown*|hook=missing*) return 0 ;;
+        # Another mod's line in a startup file, or no such file.
+        "hook=unknown payload=no "*|"hook=missing payload=no "*)
+            menu_ask "RUN ONCE" CLOSE "Another change was found in the car's startup files,\nso the mod cannot be installed permanently.\nIt can run once from this stick." && return 0
+            exit 0 ;;
     esac
     # Installed. A session may still be ending after the dongle came out.
     while [ -d "$LOCK" ] || { [ -e "$UW_DIR/RESIDENT" ] && [ "$n" -lt 30 ]; }; do
@@ -4212,6 +4322,8 @@ resident_menu() {
     if menu_ask UNINSTALL OTHER "Remove Wireless Android Auto from this car?\nThe original startup files are put back.\nPark first, and keep the car on until it is done."; then
         popup "Uninstalling. Do not turn the car off..."
         out=$(resident_do uninstall)
+        [ "$out" != uninstalled-kept ] ||
+            menu_done "Removed. A startup file that another mod has changed\nwas left as it is.\nRestart the car."
         [ "$out" = uninstalled ] || menu_done "Not removed.\n$out" 1
         menu_done "Removed. The original startup files are back.\nRestart the car."
     fi
@@ -4309,9 +4421,29 @@ usbwifi_pre() {
     UW_PRE=1
     mark usbwifi-early-loaded
 }
+# The dongle itself, whether its driver has made an interface of it or not.
+usb_dongle() {
+    local d v p ids
+    [ -s "$USB/usb-ids.txt" ] || return 0
+    ids=" $(tr '\r\n' '  ' < "$USB/usb-ids.txt") "
+    for d in "$WAA_ROOT"/sys/bus/usb/devices/*; do
+        [ -r "$d/idVendor" ] && [ -r "$d/idProduct" ] || continue
+        read -r v < "$d/idVendor"
+        read -r p < "$d/idProduct"
+        case "$ids" in *" $v:$p "*) return 0 ;; esac
+    done
+    return 1
+}
+# Installed, before the session runs: the interface that was found is gone, or the
+# dongle has come back as another one. What failed then is not the network.
+dongle_left() {
+    [ "$RESIDENT:$USBWIFI:$UW_FLOW:$UW_UP:$done_ack" = 1:1:1:1:none ] || return 1
+    if_index
+    [ ! -e "$WAA_ROOT/sys/class/net/$IF" ] || [ "$IF_NOW" != "$IF_INDEX" ]
+}
 # Phase B: load the driver, swap the stick for the dongle, adopt its netdev.
 usbwifi_up() {
-    local i=0 rc stick_left=none found_at=none name settle=3
+    local i=0 rc stick_left=none found_at=none name settle=3 gone=0
     mark usbwifi-start
     [ "$UW_PRE" = 1 ] || usbwifi_attempt
     [ -f "$USB/$UW_KO" ] || fail usbwifi-module "The Wi-Fi dongle driver (8821au.ko) is missing."
@@ -4352,15 +4484,26 @@ usbwifi_up() {
                 popup "Stick removed.\nPlug in the Wi-Fi dongle now."
             fi
             name=$(usbwifi_iface) && { found_at=$i; break; }
+            # Installed, there is no stick to swap: out again means that the car
+            # gets its own state back now, not when the wait is over.
+            if [ "$RESIDENT" = 1 ]; then
+                if usb_dongle; then gone=0; else gone=$((gone + 1)); fi
+                [ "$gone" -le "$GONE_SECS" ] || { no_crash; done_ack=dongle-out; break; }
+            fi
             sleep 1
             i=$((i + 1))
         done
     fi
     kv usbwifi_stick_left_s "$stick_left"
     kv usbwifi_found_s "$found_at"
-    [ -n "$name" ] || fail usbwifi-no-dongle "No Wi-Fi dongle appeared.\nPlug the stick back in to save the results."
+    if [ -z "$name" ]; then
+        [ "$done_ack" = none ] || kv done_ack "$done_ack"
+        fail usbwifi-no-dongle "No Wi-Fi dongle appeared.\nPlug the stick back in to save the results."
+    fi
     IF=$name
     UW_UP=1
+    if_index
+    IF_INDEX=$IF_NOW
     IGN_ON=$(ign_read)
     kv ignition_start "${IGN_ON:-none}"
     kv usbwifi_if "$IF"
@@ -4420,6 +4563,7 @@ cleanup() {
     trap - 0
     trap ':' HUP INT TERM
     mark cleanup-start
+    ! dongle_left || { no_crash; done_ack=dongle-out; kv done_ack "$done_ack"; }
     video_unlock_stop
     touch_lockout_restore
     # First of all, and whatever happens next: Mazda's own screens.
@@ -4495,9 +4639,14 @@ early_adopt() {
     RED_PID=$(early_get red)
     MON_PID=$(early_get mon)
     if [ "$(early_get aapa)" = in-place ]; then EARLY_AAPA=1 SHIM_MOUNTED=1 AAPA_RESTARTED=1; fi
+    # Open Connect's wireless was put aside before jciAAPA started. BDS runs on its
+    # settings, which have our service too; the restart is for the way back.
+    if [ "$(early_get oc)" = taken ]; then OC_TAKEN=1 AAPA_RESTARTED=1; bds_base; fi
     if [ "$(early_get bds)" = in-place ]; then EARLY_BDS=1 BDS_MOUNTED=1 BDS_RESTARTED=1
+    elif [ "$(early_get bds):$OC_TAKEN" = open-connect:1 ] && [ "$BDS_BASE" != "$BDS_SHA256" ]; then EARLY_BDS=1 BDS_RESTARTED=1
     else
-        # Too late for BDS: the session starts its own listener.
+        # Too late for BDS, or no service 15 in its settings: the session starts its
+        # own listener.
         kill $MON_PID $RED_PID 2>/dev/null
         MON_PID= RED_PID=
     fi
@@ -4546,7 +4695,8 @@ early_check_bds() {
     [ "$EARLY_BDS" = 1 ] || return 0
     [ "$(sha256_of "$TARGET")" = "$TEST_SHA256" ] && bds_same "$BDS_PID" "$TEST_SHA256" && kill -0 "$MON_PID" 2>/dev/null && return 0
     kv early_bds_check restart
-    umount "$TARGET" >/dev/null 2>&1 || umount -l "$TARGET" >/dev/null 2>&1
+    # Only what we have put there: Open Connect's own mount stays.
+    [ "$BDS_MOUNTED" = 0 ] || umount "$TARGET" >/dev/null 2>&1 || umount -l "$TARGET" >/dev/null 2>&1
     EARLY_BDS=0 BDS_MOUNTED=0 BDS_RESTARTED=0
     kill "$MON_PID" "$RED_PID" 2>/dev/null
     MON_PID= RED_PID=
@@ -4561,7 +4711,7 @@ kit_save() {
         [ ! -f "$AAWL/$f" ] || cp -p "$AAWL/$f" "$n/$f" || { rm -rf "$n"; return 0; }
     done
     # Bind mounts hide the car's own settings: rebuild them from ours.
-    sed '/<serialPort id="15" name="AA" /d' "$TARGET" > "$n/bds.stock.xml" && cat "$TARGET" > "$n/BdsConfiguration.xml" &&
+    bds_plain "$CONFIG" > "$n/bds.stock.xml" && cat "$CONFIG" > "$n/BdsConfiguration.xml" &&
         [ "$(sha256_of "$n/bds.stock.xml")" = "$BDS_SHA256" ] && [ "$(sha256_of "$n/libaap_interface.so")" = "$SHIM_SHA256" ] &&
         [ "$(sha256_of "$n/libaap_interface.real.so")" = "$LIB_SHA256" ] &&
         ( cd "$n" && for f in *; do printf '%s  %s\n' "$(sha256_of "$f")" "$f"; done > "../kit.sum" && mv ../kit.sum KIT.SHA256 ) &&
@@ -4621,6 +4771,10 @@ kv firmware "$FW"
 [ "$EARLY" = 0 ] || kv early "$(grep -Ev '^(mon|red|stock_ino)=' "$EARLY_DIR/state" | tr '\n' ',' | sed 's/,$//')"
 if [ "$USBWIFI" = 1 ]; then kv usb_wifi on; [ "$UW_STAGED" = 1 ] && kv usb_wifi_staged yes; fi
 
+if oc_wireless || oc_carplay; then
+    kv open_connect wireless
+    [ "$USBWIFI" = 1 ] || fail open-connect "Open Connect uses the car's built-in Wi-Fi.\nUse the Wi-Fi dongle, or turn its wireless off."
+fi
 is_wcp && { kv board WCP; fail wcp-board "Wireless-CarPlay board detected; this test is UCP-only."; }
 kv board UCP
 stock_files() {
@@ -4631,8 +4785,9 @@ stock_files() {
     [ "${1:-}:${2:-}:${3:-}" = "$LIB_SHA256:$AAPA_SHA256:$SVC_SHA256" ] ||
         fail nonstock-aa "Android Auto files are not the verified 324A versions."
     kv aa_files stock
-    [ "$BDS_MOUNTED" = 1 ] || [ "${4:-}" = "$BDS_SHA256" ] ||
-        fail nonstock-config "Stock BDS configuration is not present."
+    [ "$BDS_MOUNTED" = 0 ] && [ "${4:-}" != "$BDS_SHA256" ] || return 0
+    ! oc_wireless || ! bds_base || return 0
+    fail nonstock-config "Stock BDS configuration is not present."
 }
 stock_files
 verify_layout || fail unsupported-layout "BDS binaries do not match the verified 324A layout."
@@ -4645,7 +4800,7 @@ mark boot-wait-start
 { [ "$EARLY" = 1 ] && early_wait; } || wait_boot || fail boot-wait "Start-up has not finished.\nTry again in a few minutes."
 mark boot-ready
 [ "$UW_PRE" = 1 ] || [ -e "$WAA_ROOT/sys/class/net/$IF" ] || fail no-wlan "No wlan0 is available."
-first_pid hostapd >/dev/null && fail hostapd-running "hostapd is already running."
+first_pid hostapd >/dev/null && ! oc_wireless && ! oc_carplay && fail hostapd-running "hostapd is already running."
 [ "$SHIM_MOUNTED" = 0 ] && grep -q ' /usr/lib/libaap_interface\.so ' "$WAA_ROOT/proc/mounts" 2>/dev/null &&
     fail already-mounted "libaap_interface.so is already mounted over.\nReboot before trying again."
 [ "$EARLY" = 0 ] && [ -e "$AAWL" ] && fail stale-workspace "A previous step-5c workspace exists.\nReboot before trying again."
@@ -4658,6 +4813,8 @@ BDS_PID=$(first_pid bds) || fail bds-unavailable "BDS is not ready."
 on_bus com.jci.aapa || fail aapa-not-on-bus "jciAAPA is not on the service bus."
 on_bus com.jci.bds || fail bds-not-on-bus "BDS is not on the service bus."
 [ "$EARLY" = 0 ] || early_check
+oc_take
+! oc_wireless || oc_ap_off
 if [ "$EARLY_AAPA" = 0 ]; then
     STOCK_INO=$(inode_of "$LIB")
     # After an early start that came too late the service may run on either file.
@@ -5037,7 +5194,7 @@ bds_first_done() {
 WORK=$(mktemp -d "$WAA_ROOT/tmp/waa-step5c.XXXXXX") ||
     fail temp-directory "Could not create the runtime workspace."
 MADE_WORK=1
-( umask 077; { if [ "$BDS_MOUNTED" = 1 ]; then sed '/<serialPort id="15" name="AA" /d' "$TARGET"; else cat "$TARGET"; fi; } | awk '/<\/serviceConfiguration>/ && !done {
+( umask 077; bds_plain "$TARGET" | awk '/<\/serviceConfiguration>/ && !done {
     print "       <serialPort id=\"15\" name=\"AA\" noOfInstances=\"1\" critical=\"false\" enabled=\"true\" uuidServer=\"4DE17A0052CB11E6BDF40800200C9A66\" writeDelay=\"3\"/>"
     done=1
 } { print } END { if (!done) exit 1 }' > "$WORK/BdsConfiguration.xml" ) ||
@@ -5046,7 +5203,10 @@ CONFIG="$WORK/BdsConfiguration.xml"
 TEST_SHA256=$(sha256_of "$CONFIG")
 [ -n "$TEST_SHA256" ] && [ "$TEST_SHA256" != "$BDS_SHA256" ] ||
     fail config-generation "Runtime BDS configuration digest invalid."
+OUR_SHA256=$TEST_SHA256
+[ "$EARLY_BDS:$BDS_MOUNTED" != 1:0 ] || TEST_SHA256=$BDS_BASE
 early_check_bds
+[ "$EARLY_BDS" = 1 ] || TEST_SHA256=$OUR_SHA256
 if [ "$EARLY_BDS" = 1 ]; then
     BDS_NEW=$BDS_PID BEFORE_BDS=$BDS_PID BDS_AT=0
     # 1.6.6: watched since Mazda started it, not since this script looked.
@@ -5078,11 +5238,15 @@ printf 'ssid=%s\nkey=%s\nbssid=%s\n' "$SSID" "$PSK" "$BSSID" > "$WORK/responder.
 bds_early
 
 popup "Starting the car's Wi-Fi network.\nBluetooth comes next. Please wait..."
-if first_pid wpa_supplicant >/dev/null; then
+# Only where the built-in radio is used: nothing starts it again, and the dongle
+# is an interface of its own.
+if [ "$USBWIFI" = 0 ] && first_pid wpa_supplicant >/dev/null; then
     killall wpa_supplicant 2>/dev/null
     sleep 1
 fi
 ifconfig "$IF" down >/dev/null 2>&1
+ipv6_off
+kv ap_ipv6 "$IPV6"
 sleep 1
 fw_bcn_apply
 iw reg set US >/dev/null 2>&1
@@ -5189,6 +5353,12 @@ option dns $AP_IP
 option lease 86400
 EOF
 : > "$WORK/udhcpd.leases"
+# Nothing but DHCP and Android Auto is wanted on the dongle: this rule is put in
+# first, so it stays below the two that follow.
+if [ "$USBWIFI" = 1 ]; then
+    iptables -I INPUT 1 -i "$IF" -j DROP >/dev/null 2>&1 && CLOSE_RULE=1
+    kv ap_closed "$CLOSE_RULE"
+fi
 # The stock firewall normally permits DHCP, but UCP units can retain a stale
 # policy after another Wi-Fi mode. Make the required request path explicit;
 # this rule is removed by stop_ap and does not open any other service.
@@ -5196,7 +5366,7 @@ iptables -I INPUT 1 -i "$IF" -p udp --dport 67 -j ACCEPT >/dev/null 2>&1 &&
     DHCP_FW_RULE=1
 [ "$DHCP_FW_RULE" = 1 ] || fail firewall-dhcp "Could not open DHCP on wlan0."
 udhcpd "$WORK/udhcpd.conf" >/dev/null 2>&1
-DHCP_PID=$(first_pid udhcpd || echo "")
+DHCP_PID=$(dhcp_pid || echo "")
 [ -n "$DHCP_PID" ] || fail dhcp "DHCP server did not start."
 
 # A phone can remain associated while a one-shot udhcpd instance has lost its
@@ -5209,7 +5379,7 @@ dhcp_watchdog() {
             [ -z "$DHCP_PID" ] || { kill "$DHCP_PID" 2>/dev/null; wait "$DHCP_PID" 2>/dev/null; DHCP_PID=; }
             sleep 1
             udhcpd "$WORK/udhcpd.conf" >/dev/null 2>&1
-            DHCP_PID=$(first_pid udhcpd || echo "")
+            DHCP_PID=$(dhcp_pid || echo "")
             DHCP_RESTARTS=1
             DHCP_NO_LEASE_SECS=0
             mark dhcp-restart
@@ -5871,7 +6041,7 @@ kv log_send_err "$log_senderr"
 kv log_videoink "$log_videoink"
 kv log_wifi_restart "$log_wifirestart"
 kv log_tcp_server "$log_tcpserver"
-if first_pid udhcpd >/dev/null 2>&1; then kv udhcpd_alive yes
+if dhcp_pid >/dev/null 2>&1; then kv udhcpd_alive yes
 else kv udhcpd_alive no
 fi
 # Count leases only. The raw dumpleases output carries the phone's MAC and

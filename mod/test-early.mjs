@@ -93,6 +93,17 @@ const T = {
     // As in the car: BDS starts at 23 s, the dongle is seen at 30 s, jciAAPA starts at 36 s.
     c = k(car({ dongle: false })); p = c.go(); await until162(() => /bds=/.test(c.read(`${c.r}/tmp/waa-early/state`)), 'prepared'); fs.appendFileSync(`${c.r}/tmp/smevents.txt`, '8,bds,SM_SVC_CMD_START,23.2\n'); await pause(500); c.plug(); await p; assert.equal(c.state().bds, 'in-place'); assert.equal(c.state().aapa, 'in-place'); assert.ok(c.booted());
   },
+  async 'Open Connect\'s wireless on: put aside before jciAAPA starts, its Bluetooth settings stay; without a dongle nothing is touched'(k) {
+    const on = (c, x = 'its-xml') => { fs.mkdirSync(`${c.r}/tmp/open-connect/feature`, { recursive: true }); c.w('tmp/open-connect/feature/aa-wireless.on', '1\n'); c.w('jci/bds/BdsConfiguration.xml', x); return { on: () => fs.existsSync(`${c.r}/tmp/open-connect/feature/aa-wireless.on`), held: () => fs.existsSync(`${c.r}/tmp/waa-oc-wireless.on`) }; };
+    let c = k(car()), oc = on(c); await c.go(); let s = c.state();
+    assert.deepEqual([s.bds, s.oc, s.aapa], ['open-connect', 'taken', 'in-place']); assert.match(c.calls(), /^mount \S+libaap_interface\.so\n$/); assert.ok(!oc.on() && oc.held()); assert.ok(+s.mon > 1); assert.ok(c.booted());
+    // jciAAPA was there already, or came in that very moment: the session restarts it.
+    c = k(car({ aapaRuns: true })); oc = on(c); await c.go(); s = c.state(); assert.deepEqual([s.oc, s.aapa], [undefined, 'restart']); assert.ok(oc.on() && !oc.held());
+    c = k(car({ bdsRuns: true })); oc = on(c); await c.go(); s = c.state(); assert.deepEqual([s.bds, s.oc], ['restart', 'taken']);
+    c = k(car({ dongle: false })); oc = on(c); const p = c.go(); await until162(() => /bds=/.test(c.read(`${c.r}/tmp/waa-early/state`)), 'waiting for the dongle'); fs.appendFileSync(`${c.r}/tmp/smevents.txt`, '9,jciAAPA,SM_SVC_CMD_START,36.6\n'); await p; s = c.state();
+    assert.equal(s.skipped, 'no-dongle'); assert.equal(c.calls(), ''); assert.ok(oc.on() && !oc.held()); assert.ok(!c.booted()); assert.ok(!c.has('early-used'));
+    for (const x of [s.mon, s.red]) assert.ok(!fs.existsSync(`/proc/${x}`) || /State:\tZ/.test(fs.readFileSync(`/proc/${x}/status`, 'utf8')), 'no listener left');
+  },
   async 'cut off at any moment: the flag is gone before anything is touched'(k) {
     await Promise.all(Array.from({ length: 10 }, async (_, i) => {
       const c = k(car()); c.go(); await pause(300 + i * 260); const touched = c.calls() !== ''; c.kill(); await pause(50);

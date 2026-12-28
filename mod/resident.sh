@@ -18,11 +18,21 @@ MARK='# Wireless Android Auto Mod: starts in the background and never blocks boo
 sha() { openssl dgst -sha256 "$1" 2>/dev/null | sed 's/.* //'; }
 free_kb() { local v=${WAA_FREE_KB:-}; [ -n "$v" ] || v=$(df -kP "$1" 2>/dev/null | awk 'NR > 1 { v = $4 } END { print v }'); case "$v" in ''|*[!0-9]*) v=0 ;; esac; echo "$v"; }
 die() { echo "$1"; exit 1; }
-# "ours" is a hook of this mod, this version's or an older one's. Works on $T.
+# "ours" is a hook of this mod, this version's or an older one's, and nothing else:
+# the mark, one background command and "exit 0". One that another mod has added
+# lines to is "unknown", because writing over it would remove those lines.
+# Works on $T.
 hook_state() {
     [ -f "$T" ] && [ ! -L "$T" ] || { echo missing; return; }
     if [ "$(sha "$T")" = "$STOCK" ]; then echo stock
-    elif [ "$(sed -n 2p "$T")" = "$MARK" ]; then echo ours
+    elif awk -v mark="$MARK" -v q="'" '
+        NR == 1 { ok = ($0 == "#!/bin/sh"); next }
+        NR == 2 { ok = ok && $0 == mark; next }
+        NR == 3 { ok = ok && $0 ~ ("^setsid /bin/sh -c " q "[FP]=/tmp/mnt/data_persist/waa/payload(/boot[.]sh)?; ") }
+        !end { end = index($0, q " </dev/null >/dev/null 2>&1 &") && $0 ~ /&$/; next }
+        !last { last = ($0 == "exit 0"); ok = ok && last; next }
+        { ok = 0 }
+        END { exit !(ok && last) }' "$T"; then echo ours
     else echo unknown; fi
 }
 known() { case "$(hook_state)" in stock|ours) return 0 ;; esac; return 1; }
@@ -122,7 +132,10 @@ install)
     [ "$(sha "$T")" = "$(sha "$HERE/stage_2.hooked.sh")" ] || write_hook "$HERE/stage_2.hooked.sh"
     echo installed ;;
 uninstall)
-    both_known || die "Another change was found in the car's boot script."
+    # A boot script that another mod has changed stays as it is. A hook of ours in
+    # it finds no files any more and does nothing.
+    kept=
+    both_known || kept=-kept
     for T in "$STAGE2" "$GAP2"; do
         [ "$(hook_state)" = ours ] || continue
         ( umask 077; printf '#!/bin/sh\n\n' > "$R/tmp/waa-stock.sh" )
@@ -135,8 +148,8 @@ uninstall)
     rm -rf "$D" "$D.old" "$D.new" "$CRASH"
     sync
     T=$GAP2
-    [ "$(hook_state)" = stock ] && T=$STAGE2 && [ "$(hook_state)" = stock ] && [ ! -e "$D" ] || die "Uninstall is not complete. Try again."
-    echo uninstalled ;;
+    [ "$(hook_state)" != ours ] && T=$STAGE2 && [ "$(hook_state)" != ours ] && [ ! -e "$D" ] || die "Uninstall is not complete. Try again."
+    echo "uninstalled$kept" ;;
 logs)
     [ -d "$D" ] || die "Nothing is installed, so there are no logs."
     n=1

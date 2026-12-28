@@ -27,6 +27,10 @@ if [ -z "$R" ]; then
 fi
 [ -f "$D/try" ] && [ -f "$K/KIT.SHA256" ] || exit 0
 for f in disabled attempt slow-start no-early early-used; do [ ! -e "$D/$f" ] || exit 0; done
+# Open Connect's wireless Android Auto is on: see oc_take in install-patches.sh.
+# Its Bluetooth settings have our service too, so BDS is left to it.
+OC=$R/tmp/open-connect/feature/aa-wireless.on
+[ -e "$OC" ] || OC=
 [ ! -e "$A" ] && [ ! -e "$R/tmp/waa-boot.lock" ] && mkdir "$E" 2>/dev/null || exit 0
 # Tenths of a second since power-on, without starting a program.
 up() { local u rest; read -r u rest < "$R/proc/uptime"; rest=${u#*.}; echo "${u%%.*}${rest%?}"; }
@@ -40,7 +44,7 @@ note storage_ds "$(up)"
 [ "$( cd "$A" && set -- && while read -r h f; do set -- "$@" "$f"; done < KIT.SHA256 &&
     openssl dgst -sha256 "$@" 2>/dev/null | sed 's/^.*)= *//' )" = "$(sed 's/ .*//' "$A/KIT.SHA256")" ] || skip kit
 # Still the same car files the kit was made from.
-cmp -s "$A/libaap_interface.real.so" "$LIB" && cmp -s "$A/bds.stock.xml" "$BDS" || skip car-files
+cmp -s "$A/libaap_interface.real.so" "$LIB" && { [ -n "$OC" ] || cmp -s "$A/bds.stock.xml" "$BDS"; } || skip car-files
 mv "$A/BdsConfiguration.xml" "$E/" && rm -f "$A/bds.stock.xml" "$A/KIT.SHA256" || skip copy
 : > "$A/status" && chmod 0666 "$A/status" && : > "$A/early" || skip copy
 
@@ -101,7 +105,10 @@ if [ -S "$BUS" ] && mkfifo "$E/fifo"; then
     if kill -0 "$mon" 2>/dev/null && kill -0 "$red" 2>/dev/null; then
         note mon "$mon"
         note red "$red"
-        place bds "$E/BdsConfiguration.xml" "$BDS"
+        if [ -z "$OC" ]; then place bds "$E/BdsConfiguration.xml" "$BDS"
+        elif bds_runs; then note bds restart
+        else note bds open-connect
+        fi
     else
         kill "$mon" "$red" 2>/dev/null
         note bds restart
@@ -126,6 +133,15 @@ until dongle; do
 done
 note dongle_ds "$(up)"
 note stock_ino "$(stat -c %i "$LIB")"
+# The dongle is here, so the wireless is ours. If jciAAPA was faster, it may have
+# seen the flag: then it is put back, and the session does it with a restart.
+if [ -n "$OC" ] && ! aapa_runs && mv "$OC" "$R/tmp/waa-oc-wireless.on"; then
+    if aapa_runs; then
+        mv "$R/tmp/waa-oc-wireless.on" "$OC"
+        note oc late
+    else note oc taken
+    fi
+fi
 place aapa "$A/libaap_interface.so" "$LIB"
 : > "$E/done"
 # The session can do its checks while Mazda is still starting, at a low

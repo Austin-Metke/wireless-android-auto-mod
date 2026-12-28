@@ -96,7 +96,9 @@ I'm still working on making this faster.
 3. When the screen says it is removed, restart the headunit.
 
 This restores the two original startup files, checks them, and deletes the mod and its Wi-Fi
-password from the car. Uninstall before a Mazda software update, a dealer visit or
+password from the car. The stick keeps its own copy of the password in the `.cred` file. If
+another mod has added lines to one of the two startup files, that file is left as it is, and
+the screen says so. Uninstall before a Mazda software update, a dealer visit or
 selling the car. A factory reset may not remove the mod.
 
 ## Safety
@@ -180,15 +182,45 @@ by aeharding. It needs no dongle, but it was archived on 12 December 2026 and is
 longer updated. This mod is still maintained, runs day to day in my car and gets
 regular [releases](https://github.com/Austin-Metke/wireless-android-auto-mod/releases).
 
+### Can I use it together with Mazda Open Connect?
+
+Yes. Open Connect does wireless Android Auto on the car's built-in Wi-Fi, this mod on the
+dongle, and the dongle decides:
+
+- **Dongle plugged in:** this mod runs, on the dongle's 5 GHz Wi-Fi.
+- **No dongle:** Open Connect runs, on the built-in Wi-Fi, if its **Wireless Android Auto**
+  is on. This mod does nothing.
+
+Best plug it in or leave it out before you start the car. You can also change during a
+drive: Android Auto stops and then comes back the other way. After you pull the dongle that
+takes about three minutes, because the mod first waits two minutes in case it comes back. The
+first drive after INSTALL starts on the built-in Wi-Fi and then changes to the dongle.
+
+This was tested on a simulated car with Open Connect 0.3.0-dev.40, not in a real one yet.
+With Open Connect's **Wireless CarPlay** on it should work too, but that is the least tested.
+
+- **Touch:** when Open Connect's **Android Auto touchscreen** is on (its default), it
+  handles touch, and its settings decide when touch works. `touch` in `settings.txt` then
+  does nothing. Turn it off there to use this mod's setting.
+- **Unplug the dongle, wait a few minutes and only then** install, update or change the
+  settings of Open Connect. It checks car files that this mod covers while it runs, and
+  refuses if it finds the mod's version.
+- **Use two USB sticks.** Both mods start from files at the top of the stick.
+- You can install and remove them in any order.
+
 ## How it works
 
 Mazda's own Android Auto service already supports Wi-Fi sessions. The mod loads a
 driver for the dongle, starts a private WPA2 network on it, tells the phone about
 that network over Bluetooth, and starts a session through a small wrapper library.
 
-The installer copies the mod to the car's data partition and adds a short starter to
-`/jci/scripts/stage_gap2.sh`, a startup script that is empty from the factory. No other
-system file is changed. The driver, network and wrapper run from memory.
+The installer copies the mod to the car's data partition and adds a short starter to two
+startup scripts that are empty from the factory, `/jci/scripts/stage_gap2.sh` and
+`/jci/scripts/stage_2.sh`. No other system file is changed. The driver, network and
+wrapper run from memory.
+
+The dongle's network accepts only what Android Auto needs: a network address request and
+the Android Auto connection itself. Everything else from it is refused.
 
 To build it, see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
